@@ -19,7 +19,7 @@ from app.services.docker_service import DockerService
 
 
 MINIMUM_PHP = {'8.2': '8.2.35', '8.3': '8.3.36'}
-WORDPRESS_CORE = '7.1.3'
+WORDPRESS_CORE = '7.1.4'
 _update_lock = threading.Lock()
 
 

@@ -23,7 +23,7 @@ updated using their distribution's patched packages. See the
 
 The panel's bundled WordPress templates also need the matching ServerKit change
 for new installations. Registry-provisioned sites are repaired after WordPress
-installation. New sites default to WordPress 7.1.3 with PHP 8.3; PHP 8.1 is no
+installation. New sites default to WordPress 7.1.4 with PHP 8.3; PHP 8.1 is no
 longer offered.
 
 <p>

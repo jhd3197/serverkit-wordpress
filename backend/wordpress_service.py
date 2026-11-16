@@ -1880,7 +1880,7 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
 
     # WordPress core line baked into every managed stack's image tag. Kept in sync
     # with the template default (backend/templates/wordpress.yaml) and wp_version below.
-    WP_CORE = '7.1.3'
+    WP_CORE = '7.1.4'
 
     @classmethod
     def create_site(cls, name: str, admin_email: str, user_id: int, admin_user: str = 'admin',
