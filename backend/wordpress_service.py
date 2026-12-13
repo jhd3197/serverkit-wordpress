@@ -1018,10 +1018,28 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
         return cls._canonical_site_url(app) if app else None
 
     @classmethod
+    def _network_url_change_error(cls, app) -> Optional[str]:
+        """Why a URL change must not run on this site, or None. A multisite
+        network keeps its host in DOMAIN_CURRENT_SITE and the wp_site/wp_blogs
+        tables too, so the single-site search-replace would break it."""
+        state = cls.multisite_state(app.root_path)
+        if state is None:
+            from app.models import WordPressSite
+            site = WordPressSite.query.filter_by(application_id=app.id).first()
+            state = bool(site and site.multisite)
+        if state:
+            return ('This site is a multisite network. Changing a network\'s URL is not '
+                    'supported yet; it would leave the network on the old address.')
+        return None
+
+    @classmethod
     def preview_url_change(cls, app, new_url: str) -> Dict:
         """Dry-run a URL change: per-pair replacement counts, no mutation."""
         if not app or not app.root_path:
             return {'success': False, 'error': 'Site has no application/root path'}
+        network = cls._network_url_change_error(app)
+        if network:
+            return {'success': False, 'error': network}
         new_url = cls._normalize_url(new_url)
         if not new_url:
             return {'success': False, 'error': 'A valid new URL (including http:// or https://) is required'}
@@ -1056,6 +1074,9 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
         """
         if not app or not app.root_path:
             return {'success': False, 'error': 'Site has no application/root path'}
+        network = cls._network_url_change_error(app)
+        if network:
+            return {'success': False, 'error': network}
         new_url = cls._normalize_url(new_url)
         if not new_url:
             return {'success': False, 'error': 'A valid new URL (including http:// or https://) is required'}

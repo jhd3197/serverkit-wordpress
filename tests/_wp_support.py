@@ -48,7 +48,7 @@ _MODULES = ('core_hooks', 'wordpress', 'wordpress_sites', 'environment_pipeline'
             'wordpress_plugin_library_service', 'wp_analytics_service',
             'wp_reports_service', 'wp_security_service', 'wp_ssh_import',
             'wp_ssh_import_service', 'wp_update_service', 'wp_vulnerability_service',
-            'wp_stack_backup')
+            'wp_stack_backup', 'wp_multisite_service')
 
 
 def load_ext():

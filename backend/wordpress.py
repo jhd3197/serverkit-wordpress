@@ -8,10 +8,11 @@
 import json
 from flask import Blueprint, request, jsonify
 from flask_jwt_extended import jwt_required, get_jwt_identity
-from app.middleware.rbac import admin_required, get_current_user
+from app.middleware.rbac import admin_required, auth_required, get_current_user
 from app.models import User, Application, WordPressSite
 from app.services.resource_grant_service import ResourceGrantService
 from .wordpress_service import WordPressService
+from . import wp_multisite_service
 from app import db
 
 wordpress_bp = Blueprint('wordpress', __name__)
@@ -936,6 +937,72 @@ def delete_site_report(app_id, report_id):
         return jsonify({'error': 'Not a WordPress site'}), 400
     result = WpReportsService.delete(wp_site, report_id)
     return jsonify(result), (200 if result.get('success') else 404)
+
+
+# ---- Multisite (issue 286, plan 94) -----------------------------------------
+# Reads gate on can_access_app; the conversion and adding a network site are
+# admin operations (they rewrite wp-config/.htaccess and the database) and also
+# need edit access to the site.
+
+def _multisite_target(site_id, write=False):
+    """(app, wp_site, None) or (None, None, error_response)."""
+    app, err = _guard_app(site_id, write=write)
+    if err:
+        return None, None, err
+    wp_site = WordPressSite.query.filter_by(application_id=app.id).first()
+    return app, wp_site, None
+
+
+@wordpress_bp.route('/sites/<int:site_id>/multisite', methods=['GET'])
+@auth_required()
+def get_multisite(site_id):
+    """Network state, mode, and what blocks enabling multisite."""
+    app, wp_site, err = _multisite_target(site_id)
+    if err:
+        return err
+    return jsonify(wp_multisite_service.status(wp_site, app)), 200
+
+
+@wordpress_bp.route('/sites/<int:site_id>/multisite', methods=['POST'])
+@admin_required
+def enable_multisite(site_id):
+    """Convert the site into a multisite network. Body: {mode: 'subdirectory'}.
+    A backup runs first; the conversion rolls back if it fails."""
+    app, wp_site, err = _multisite_target(site_id, write=True)
+    if err:
+        return err
+    data = request.get_json(silent=True) or {}
+    result = wp_multisite_service.enable(wp_site, app, data.get('mode') or 'subdirectory')
+    if result.get('success'):
+        return jsonify(result), 200
+    status = 409 if result.get('code') in ('busy', 'already_network') else 400
+    if result.get('code') == 'convert_failed':
+        status = 500
+    return jsonify(result), status
+
+
+@wordpress_bp.route('/sites/<int:site_id>/multisite/sites', methods=['GET'])
+@auth_required()
+def list_network_sites(site_id):
+    """Sites of the multisite network."""
+    app, _wp_site, err = _multisite_target(site_id)
+    if err:
+        return err
+    result = wp_multisite_service.list_sites(app)
+    return jsonify(result), 200 if result.get('success') else 400
+
+
+@wordpress_bp.route('/sites/<int:site_id>/multisite/sites', methods=['POST'])
+@admin_required
+def create_network_site(site_id):
+    """Add a site to the network. Body: {slug, title, email?}."""
+    app, _wp_site, err = _multisite_target(site_id, write=True)
+    if err:
+        return err
+    data = request.get_json(silent=True) or {}
+    result = wp_multisite_service.create_site(
+        app, data.get('slug'), data.get('title'), data.get('email'))
+    return jsonify(result), 201 if result.get('success') else 400
 
 
 @wordpress_bp.route('/sites/<int:app_id>/info', methods=['GET'])

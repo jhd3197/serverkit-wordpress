@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Plus, Globe, Copy, Settings, RefreshCw, Archive, GitBranch, Lock, Shield, ShieldCheck, ShieldAlert, FileBarChart, Trash2 } from 'lucide-react';
+import { Plus, Globe, Copy, Settings, RefreshCw, Archive, GitBranch, Lock, Shield, ShieldCheck, ShieldAlert, FileBarChart, Trash2, Network } from 'lucide-react';
 import wordpressApi from '../../../services/wordpress';
 import { useToast } from 'serverkit-sdk';
 import { useConfirm } from 'serverkit-sdk';
@@ -12,6 +12,7 @@ import { Label } from 'serverkit-sdk';
 import { SiteSSLPanel } from './wpDetailShared';
 import PhpTab from './PhpTab';
 import UpdatesTab from './UpdatesTab';
+import MultisiteTab from './MultisiteTab';
 import BackupsTab from './BackupsTab';
 import GitTab from './GitTab';
 import SecurityTab from './SecurityTab';
@@ -300,6 +301,7 @@ const WP_SETTINGS_GROUPS = [
     { labelKey: 'wp.settingsTab.configuration', label: 'Configuration', items: [
         { id: 'php', label: 'PHP', icon: Settings, render: (ctx) => <PhpTab siteId={ctx.siteId} /> },
         { id: 'updates', labelKey: 'wp.settingsTab.updates', label: 'Updates', icon: RefreshCw, render: (ctx) => <UpdatesTab siteId={ctx.siteId} /> },
+        { id: 'multisite', labelKey: 'wp.settingsTab.multisite', label: 'Multisite', icon: Network, render: (ctx) => <MultisiteTab siteId={ctx.siteId} site={ctx.site} onUpdate={ctx.onUpdate} /> },
     ] },
     { labelKey: 'wp.settingsTab.data', label: 'Data', items: [
         { id: 'backups', labelKey: 'wp.settingsTab.backups', label: 'Backups', icon: Archive, render: (ctx) => <BackupsTab siteId={ctx.siteId} site={ctx.site} /> },
