@@ -379,14 +379,31 @@ define('WP_AUTO_UPDATE_CORE', 'minor');
             return {'success': False, 'error': str(e)}
 
     @classmethod
-    def is_multisite(cls, path: str) -> bool:
-        """Return True if the WordPress install at ``path`` is a multisite network.
+    def multisite_state(cls, path: str) -> Optional[bool]:
+        """True for a multisite network, False for a single site, None when
+        WordPress did not answer (stopped container, broken install).
 
-        Uses ``wp core is-multisite`` (exit 0 = multisite, non-zero = single).
-        Routes through the Docker-aware wp_cli bridge automatically.
+        WP-CLI has no ``core is-multisite`` subcommand (it answers "not a
+        registered subcommand"), so ask WordPress itself. Plugins and themes
+        are skipped so a broken one cannot hide the answer.
         """
-        result = cls.wp_cli(path, ['core', 'is-multisite'])
-        return bool(result.get('success'))
+        result = cls.wp_cli(path, ['eval', '--skip-plugins', '--skip-themes',
+                                   'echo is_multisite() ? "multisite:1" : "multisite:0";'])
+        if not result.get('success'):
+            return None
+        output = result.get('output') or ''
+        if 'multisite:1' in output:
+            return True
+        if 'multisite:0' in output:
+            return False
+        return None
+
+    @classmethod
+    def is_multisite(cls, path: str) -> bool:
+        """Return True if the WordPress install at ``path`` is a multisite
+        network (False when unknown). Routes through the Docker-aware wp_cli
+        bridge automatically."""
+        return bool(cls.multisite_state(path))
 
     @classmethod
     def get_wordpress_info(cls, path: str) -> Optional[Dict]:
@@ -1777,9 +1794,12 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
 
         # Refresh the multisite flag from reality (single-site detail only;
         # never added to the hot list endpoint get_sites). One cheap wp_cli probe.
+        # An unknown answer (container stopped) keeps the stored flag.
         if site.application and site.application.root_path:
-            detected = cls.is_multisite(site.application.root_path)
-            if detected != site.multisite:
+            detected = cls.multisite_state(site.application.root_path)
+            if detected is None:
+                detected = bool(site.multisite)
+            elif detected != site.multisite:
                 site.multisite = detected
                 from app import db
                 db.session.commit()
