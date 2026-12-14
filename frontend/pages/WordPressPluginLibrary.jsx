@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
-import { Package, RefreshCw, Download, Trash2, Github, FolderGit2, Pencil, Server } from 'lucide-react';
+import { Package, RefreshCw, Download, Trash2, FolderGit2, Pencil, Server } from 'lucide-react';
+import { SiGithub as Github } from 'react-icons/si';
 import wordpressApi from '../services/wordpress';
 import { useToast } from 'serverkit-sdk';
 import { useAuth } from 'serverkit-sdk';
