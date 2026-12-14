@@ -108,6 +108,7 @@ class FakeWp:
             {'blog_id': '1', 'url': 'http://shop.example.com/', 'domain': 'shop.example.com',
              'path': '/', 'public': '1', 'archived': '0', 'deleted': '0', 'spam': '0'}]
         self.written = None
+        self.subdomain = False
 
     def __call__(self, cls, path, command, *a, **k):
         self.calls.append(command)
@@ -117,6 +118,7 @@ class FakeWp:
             if 'SKPROBE' in code:
                 return {'success': True, 'output': _probe_output(
                     multisite=self.multisite, siteurl=self.siteurl,
+                    subdomain=self.multisite and self.subdomain,
                     domain='shop.example.com' if self.multisite else None,
                     network_tables=self.network_tables,
                     site_tables=[] if self.multisite else self.site_tables)}
@@ -145,6 +147,7 @@ class FakeWp:
         if head == ['core', 'multisite-convert']:
             if self.convert_ok:
                 self.multisite = True
+                self.subdomain = '--subdomains' in command
                 return {'success': True, 'output': "Added multisite constants to 'wp-config.php'.\nSuccess: Network installed."}
             return {'success': False, 'error': 'Error: boom'}
         if head == ['site', 'list']:
@@ -239,7 +242,9 @@ def test_status_ready_site(app, tmp_path, fake_wp):
     a, site = _seed(app, _stack(tmp_path))
     body = _ms().status(site, a)
     assert body['multisite'] is False and body['blockers'] == [] and body['can_enable'] is True
-    assert body['available_modes'] == ['subdirectory']
+    assert body['available_modes'] == ['subdirectory', 'subdomain']
+    # shop.example.com has no Domain row, so the wildcard has nowhere to go.
+    assert [b['code'] for b in body['subdomain']['blockers']] == ['subdomain_not_published']
 
 
 def test_status_reports_network_and_syncs_flag(app, tmp_path, fake_wp):
@@ -253,11 +258,12 @@ def test_status_reports_network_and_syncs_flag(app, tmp_path, fake_wp):
 
 # ---- enable ------------------------------------------------------------------
 
-def test_enable_refuses_subdomain_mode(app, tmp_path, fake_wp, quiet_backup):
+def test_enable_subdomain_refused_before_backup_when_blocked(app, tmp_path, fake_wp, quiet_backup):
     a, site = _seed(app, _stack(tmp_path))
     res = _ms().enable(site, a, 'subdomain')
-    assert res['success'] is False and res['code'] == 'mode_unavailable'
-    assert quiet_backup == [] and fake_wp.calls == []
+    assert res['success'] is False and res['code'] == 'subdomain_not_published'
+    assert quiet_backup == []
+    assert not any(c[:2] == ['core', 'multisite-convert'] for c in fake_wp.calls)
 
 
 def test_enable_rejects_unknown_mode(app, tmp_path, fake_wp, quiet_backup):
@@ -434,6 +440,218 @@ def test_list_sites_parses_flags(app, tmp_path, fake_wp):
         'registered': None, 'last_updated': None, 'public': True, 'archived': False,
         'deleted': False, 'spam': False, 'main': True}
 
+
+
+# ---- subdomain networks --------------------------------------------------------
+
+HOST = 'shop.example.com'
+
+
+def _domain(app, a, name=HOST, **ssl):
+    from app import db
+    from app.models.domain import Domain
+    row = Domain(name=name, is_primary=True, application_id=a.id, **ssl)
+    db.session.add(row)
+    db.session.commit()
+    return row
+
+
+class SubdomainWorld:
+    """The outside world a subdomain network touches: wildcard DNS, the DNS
+    provider, certificate issuance and the vhost writer."""
+
+    def __init__(self, monkeypatch, *, resolves=True, provider=None, cert_ok=True, vhost_ok=True):
+        from types import SimpleNamespace
+        from app.services.dns_provider_service import DNSProviderService
+        from app.services.site_domain_service import SiteDomainService
+        from app.services.sites_https_service import SitesHttpsService
+        ms = _ms()
+        self.events = []
+        self.vhosts = []
+        self.cert_ok = cert_ok
+        self.vhost_ok = vhost_ok
+        config = SimpleNamespace(id=7, name='CF', provider=provider) if provider else None
+        monkeypatch.setattr(ms, '_wildcard_resolves', lambda host: resolves)
+        monkeypatch.setattr(ms, '_zone_provider', lambda host: (config, {'id': 'z1'} if config else None))
+        monkeypatch.setattr(SiteDomainService, 'server_ip', classmethod(lambda cls: '203.0.113.9'))
+
+        def ensure(cls, name, ip):
+            self.events.append(('dns', name, ip))
+            return {'created': True, 'provider': 'CF', 'record': {'name': name}}
+
+        def issue(cls, domain, cfg, email=None):
+            self.events.append(('cert', domain))
+            if not self.cert_ok:
+                return {'success': False, 'error': 'rate limited'}
+            return {'success': True, 'certificate_path': f'/etc/letsencrypt/live/{domain}/fullchain.pem',
+                    'private_key_path': f'/etc/letsencrypt/live/{domain}/privkey.pem'}
+
+        def write(cls, app, force_type=None):
+            from app.models.wordpress_site import WordPressSite
+            s = WordPressSite.query.filter_by(application_id=app.id).first()
+            self.vhosts.append((s.multisite_mode, s.network_domain))
+            self.events.append(('vhost', s.multisite_mode))
+            if not self.vhost_ok:
+                return {'nginx': None, 'warning': 'nginx -t failed'}
+            return {'nginx': {'success': True}, 'warning': None}
+
+        monkeypatch.setattr(DNSProviderService, 'ensure_a_record', classmethod(ensure))
+        monkeypatch.setattr(SitesHttpsService, 'issue_wildcard', classmethod(issue))
+        monkeypatch.setattr(SiteDomainService, 'write_app_vhost', classmethod(write))
+
+
+def test_subdomain_plan_ready_when_wildcard_resolves_over_http(app, tmp_path, fake_wp, monkeypatch):
+    SubdomainWorld(monkeypatch, resolves=True)
+    a, site = _seed(app, _stack(tmp_path))
+    _domain(app, a)
+    plan = _ms().status(site, a)['subdomain']
+    assert plan['host'] == HOST and plan['blockers'] == []
+    assert plan['dns']['resolves'] is True and plan['dns']['auto'] is False
+    assert plan['https'] == {'needed': False, 'covered': False, 'auto': False, 'provider': None}
+
+
+def test_subdomain_plan_names_the_record_to_add(app, tmp_path, fake_wp, monkeypatch):
+    SubdomainWorld(monkeypatch, resolves=False)
+    fake_wp.siteurl = f'https://{HOST}'
+    a, site = _seed(app, _stack(tmp_path))
+    _domain(app, a)
+    plan = _ms().status(site, a)['subdomain']
+    codes = [b['code'] for b in plan['blockers']]
+    assert codes == ['subdomain_dns', 'subdomain_cert']
+    assert plan['blockers'][0]['record'] == {'type': 'A', 'name': f'*.{HOST}', 'value': '203.0.113.9'}
+
+
+def test_subdomain_plan_sets_up_what_a_provider_allows(app, tmp_path, fake_wp, monkeypatch):
+    SubdomainWorld(monkeypatch, resolves=False, provider='cloudflare')
+    fake_wp.siteurl = f'https://{HOST}'
+    a, site = _seed(app, _stack(tmp_path))
+    _domain(app, a)
+    plan = _ms().status(site, a)['subdomain']
+    assert plan['blockers'] == []
+    assert plan['dns']['auto'] is True and plan['https']['auto'] is True
+
+
+def test_subdomain_plan_dns_only_provider_cannot_issue(app, tmp_path, fake_wp, monkeypatch):
+    # The record can be created, but certbot has no DNS-01 plugin for it.
+    SubdomainWorld(monkeypatch, resolves=False, provider='digitalocean')
+    fake_wp.siteurl = f'https://{HOST}'
+    a, site = _seed(app, _stack(tmp_path))
+    _domain(app, a)
+    plan = _ms().status(site, a)['subdomain']
+    assert [b['code'] for b in plan['blockers']] == ['subdomain_cert']
+    assert plan['dns']['auto'] is True
+
+
+def test_subdomain_plan_base_wildcard_covers_its_own_base(app, tmp_path, fake_wp, monkeypatch):
+    from app.services.site_domain_service import SiteDomainService
+    SubdomainWorld(monkeypatch, resolves=True)
+    monkeypatch.setattr(SiteDomainService, 'covering_base', classmethod(lambda cls, h: h))
+    monkeypatch.setattr(SiteDomainService, 'https_enabled', classmethod(lambda cls, b=None: True))
+    fake_wp.siteurl = f'https://{HOST}'
+    a, site = _seed(app, _stack(tmp_path))
+    _domain(app, a)
+    plan = _ms().status(site, a)['subdomain']
+    assert plan['blockers'] == [] and plan['https']['covered'] is True and plan['https']['auto'] is False
+
+
+@pytest.mark.parametrize('url', ['http://203.0.113.9', 'http://intranet'])
+def test_subdomain_plan_needs_a_domain_name(app, tmp_path, fake_wp, monkeypatch, url):
+    SubdomainWorld(monkeypatch)
+    fake_wp.siteurl = url
+    a, site = _seed(app, _stack(tmp_path))
+    plan = _ms().status(site, a)['subdomain']
+    assert [b['code'] for b in plan['blockers']] == ['subdomain_ip_host']
+
+
+def test_enable_subdomain_happy_path(app, tmp_path, fake_wp, quiet_backup, monkeypatch):
+    world = SubdomainWorld(monkeypatch, resolves=False, provider='cloudflare')
+    fake_wp.siteurl = f'https://{HOST}'
+    ms = _ms()
+    a, site = _seed(app, _stack(tmp_path))
+    row = _domain(app, a)
+    res = ms.enable(site, a, 'subdomain')
+    assert res['success'] is True, res
+    assert res['mode'] == 'subdomain' and f'*.{HOST}' in res['message']
+    # DNS, certificate and vhost come before WordPress is converted.
+    assert world.events == [('dns', f'*.{HOST}', '203.0.113.9'), ('cert', HOST), ('vhost', 'subdomain')]
+    convert = next(c for c in fake_wp.calls if c[:2] == ['core', 'multisite-convert'])
+    assert '--subdomains' in convert and '--base=/' in convert
+    rules = next(c for c in fake_wp.calls if c[0] == 'eval' and 'SKHTACCESS' in c[-1])
+    payload = rules[-1].split("base64_decode('")[2].split("')")[0]
+    assert json.loads(base64.b64decode(payload)) == ms.SUBDOMAIN_HTACCESS
+    assert site.multisite is True and site.multisite_mode == 'subdomain' and site.network_domain == HOST
+    assert row.ssl_enabled is True and row.ssl_certificate_path == f'/etc/letsencrypt/live/{HOST}/fullchain.pem'
+
+
+def test_enable_subdomain_cert_failure_changes_nothing(app, tmp_path, fake_wp, quiet_backup, monkeypatch):
+    world = SubdomainWorld(monkeypatch, resolves=True, provider='cloudflare', cert_ok=False)
+    fake_wp.siteurl = f'https://{HOST}'
+    a, site = _seed(app, _stack(tmp_path))
+    row = _domain(app, a)
+    res = _ms().enable(site, a, 'subdomain')
+    assert res['success'] is False and 'rate limited' in res['error'] and res['backup'] == 'shop_1'
+    assert not any(c[:2] == ['core', 'multisite-convert'] for c in fake_wp.calls)
+    assert world.vhosts == [] and site.multisite_mode is None and row.ssl_enabled is False
+
+
+def test_enable_subdomain_vhost_failure_is_undone(app, tmp_path, fake_wp, quiet_backup, monkeypatch):
+    world = SubdomainWorld(monkeypatch, resolves=True, vhost_ok=False)
+    a, site = _seed(app, _stack(tmp_path))
+    _domain(app, a)
+    res = _ms().enable(site, a, 'subdomain')
+    assert res['success'] is False and 'nginx -t failed' in res['error']
+    assert not any(c[:2] == ['core', 'multisite-convert'] for c in fake_wp.calls)
+    # Written with the wildcard, then rewritten without it.
+    assert world.vhosts == [('subdomain', HOST), (None, None)]
+    assert site.multisite_mode is None and site.network_domain is None
+
+
+def test_enable_subdomain_rollback_takes_the_wildcard_back(app, tmp_path, fake_wp, quiet_backup, monkeypatch):
+    world = SubdomainWorld(monkeypatch, resolves=True, provider='cloudflare')
+    fake_wp.siteurl = f'https://{HOST}'
+    fake_wp.htaccess_ok = False
+    ms = _ms()
+    monkeypatch.setattr(_svc(), 'restore_database_dump',
+                        classmethod(lambda cls, p, d: {'success': True}))
+    a, site = _seed(app, _stack(tmp_path))
+    row = _domain(app, a)
+    res = ms.enable(site, a, 'subdomain')
+    assert res['success'] is False and res['rolled_back'] is True, res
+    assert world.vhosts == [('subdomain', HOST), (None, None)]
+    assert site.multisite_mode is None and row.ssl_enabled is False and row.ssl_certificate_path is None
+
+
+@pytest.mark.parametrize('slug,mode,reserved', [
+    ('www', 'subdomain', True), ('admin', 'subdomain', True), ('blog', 'subdomain', False),
+    ('blog', 'subdirectory', True), ('www', 'subdirectory', False),
+])
+def test_reserved_names_follow_the_network_type(slug, mode, reserved):
+    error = _ms().validate_new_site(slug, 'Title', None, mode)
+    assert (error is not None and 'reserved' in error) is reserved
+
+
+def test_create_site_in_subdomain_network(app, tmp_path, fake_wp):
+    fake_wp.multisite = True
+    fake_wp.subdomain = True
+    a, _site = _seed(app, _stack(tmp_path))
+    assert 'reserved' in _ms().create_site(a, 'www', 'Main')['error']
+    res = _ms().create_site(a, 'blog', 'Blog')
+    assert res['success'] is True
+    assert '--slug=blog' in next(c for c in fake_wp.calls if c[:2] == ['site', 'create'])
+
+
+def test_status_records_a_subdomain_network(app, tmp_path, fake_wp):
+    # A network converted outside ServerKit: the row learns its type and
+    # domain, so the next vhost rebuild answers *.<host>.
+    fake_wp.multisite = True
+    fake_wp.subdomain = True
+    a, site = _seed(app, _stack(tmp_path))
+    body = _ms().status(site, a)
+    assert body['mode'] == 'subdomain'
+    assert (site.multisite, site.multisite_mode, site.network_domain) == (True, 'subdomain', HOST)
+    fake_wp.multisite = False
+    _ms().status(site, a)
+    assert (site.multisite, site.multisite_mode, site.network_domain) == (False, None, None)
 
 # ---- URL-change guard ----------------------------------------------------------
 

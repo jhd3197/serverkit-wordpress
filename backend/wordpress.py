@@ -966,8 +966,9 @@ def get_multisite(site_id):
 @wordpress_bp.route('/sites/<int:site_id>/multisite', methods=['POST'])
 @admin_required
 def enable_multisite(site_id):
-    """Convert the site into a multisite network. Body: {mode: 'subdirectory'}.
-    A backup runs first; the conversion rolls back if it fails."""
+    """Convert the site into a multisite network. Body: {mode: 'subdirectory'
+    | 'subdomain'}. A backup runs first; the conversion rolls back if it
+    fails. Subdomain mode also sets up *.<host> DNS, certificate and vhost."""
     app, wp_site, err = _multisite_target(site_id, write=True)
     if err:
         return err

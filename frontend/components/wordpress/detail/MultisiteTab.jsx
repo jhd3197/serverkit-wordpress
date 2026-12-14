@@ -21,11 +21,17 @@ const BLOCKER_KEYS = {
     unreachable: 'wp.multisiteTab.blockerUnreachable',
     no_site_url: 'wp.multisiteTab.blockerNoSiteUrl',
     port_in_url: 'wp.multisiteTab.blockerPortInUrl',
+    subdomain_ip_host: 'wp.multisiteTab.blockerSubdomainIpHost',
+    subdomain_not_published: 'wp.multisiteTab.blockerSubdomainNotPublished',
+    subdomain_dns: 'wp.multisiteTab.blockerSubdomainDns',
+    subdomain_cert: 'wp.multisiteTab.blockerSubdomainCert',
 };
 
-// Multisite — turn a single site into a network (subdirectories for now) and
-// manage the network's sites. The conversion takes a full backup first and
-// rolls back on its own if any step fails.
+// Multisite — turn a single site into a network of subdirectories or
+// subdomains and manage the network's sites. The conversion takes a full
+// backup first and rolls back on its own if any step fails. For subdomains,
+// the backend's plan says which of DNS, certificate and web server name
+// ServerKit sets up itself and what the user has to do first.
 const MultisiteTab = ({ siteId, site, onUpdate }) => {
     const { t } = useTranslation();
     const toast = useToast();
@@ -137,8 +143,31 @@ const MultisiteTab = ({ siteId, site, onUpdate }) => {
     }
 
     if (!status.multisite) {
-        const blockers = status.blockers || [];
+        const plan = status.subdomain;
+        const host = plan?.host || '';
+        const subdomain = mode === 'subdomain';
+        const blockers = [...(status.blockers || []), ...(subdomain ? plan?.blockers || [] : [])];
         const subdomainAvailable = (status.available_modes || []).includes('subdomain');
+        const canEnable = status.can_enable && (!subdomain || (Boolean(host) && !(plan?.blockers || []).length));
+        const blockerText = (b) => (BLOCKER_KEYS[b.code]
+            ? t(BLOCKER_KEYS[b.code], b.message, {
+                url: status.site_url,
+                image: b.image || t('wp.multisiteTab.unknownImage', 'an unknown image'),
+                host: b.host || host,
+                ip: b.record?.value || t('wp.multisiteTab.thisServersIp', 'this server\'s public IP'),
+            })
+            : b.message);
+        // What ServerKit does for a subdomain network, line by line; anything
+        // it cannot do is listed with the blockers instead.
+        const setup = [];
+        if (subdomain && plan?.dns) {
+            if (plan.dns.resolves) setup.push(t('wp.multisiteTab.setupDnsReady', 'The DNS record *.{{host}} already points here.', { host }));
+            else if (plan.dns.auto) setup.push(t('wp.multisiteTab.setupDnsAuto', 'Add the DNS record *.{{host}} at {{provider}}.', { host, provider: plan.dns.provider }));
+            if (!plan.https?.needed) setup.push(t('wp.multisiteTab.setupHttpsNone', 'The site uses HTTP, so network sites need no certificate.'));
+            else if (plan.https.covered) setup.push(t('wp.multisiteTab.setupHttpsCovered', 'The wildcard certificate for {{host}} already covers network sites.', { host }));
+            else if (plan.https.auto) setup.push(t('wp.multisiteTab.setupHttpsAuto', 'Issue a certificate for {{host}} and *.{{host}} through {{provider}}.', { host, provider: plan.https.provider }));
+            setup.push(t('wp.multisiteTab.setupServerName', 'Add *.{{host}} to this site\'s web server.', { host }));
+        }
         return (
             <div className="app-overview-grid">
                 <div className="app-overview-left">
@@ -179,22 +208,28 @@ const MultisiteTab = ({ siteId, site, onUpdate }) => {
                                             disabled={!subdomainAvailable || enabling}
                                         />
                                         <div className="radio-content">
-                                            <strong>
-                                                {t('wp.multisiteTab.subdomains', 'Subdomains')}
-                                                {!subdomainAvailable && <Pill kind="gray">{t('wp.multisiteTab.later', 'Later')}</Pill>}
-                                            </strong>
-                                            <span>{t('wp.multisiteTab.subdomainsHint', 'Sites get their own host, such as news.example.com. This needs wildcard DNS and a wildcard web server name, which ServerKit cannot set up yet.')}</span>
+                                            <strong>{t('wp.multisiteTab.subdomains', 'Subdomains')}</strong>
+                                            <span>{t('wp.multisiteTab.subdomainsHint', 'Sites get their own host, such as {{example}}. ServerKit points *.{{host}} at this site, with a certificate when the site uses HTTPS.', { example: `news.${host || 'example.com'}`, host: host || 'example.com' })}</span>
                                         </div>
                                     </label>
                                 </div>
                             </div>
+
+                            {setup.length > 0 && (
+                                <div className="wp-multisite__setup">
+                                    <strong>{t('wp.multisiteTab.setupTitle', 'ServerKit will')}</strong>
+                                    <ul>
+                                        {setup.map((line) => <li key={line}>{line}</li>)}
+                                    </ul>
+                                </div>
+                            )}
 
                             {blockers.length > 0 && (
                                 <div className="wp-multisite__blockers">
                                     <strong>{t('wp.multisiteTab.blockersTitle', 'Before you can enable multisite')}</strong>
                                     <ul>
                                         {blockers.map((b) => (
-                                            <li key={b.code}>{BLOCKER_KEYS[b.code] ? t(BLOCKER_KEYS[b.code], b.message, { url: status.site_url, image: b.image || t('wp.multisiteTab.unknownImage', 'an unknown image') }) : b.message}</li>
+                                            <li key={b.code}>{blockerText(b)}</li>
                                         ))}
                                     </ul>
                                 </div>
@@ -206,6 +241,7 @@ const MultisiteTab = ({ siteId, site, onUpdate }) => {
 
                             <ol className="wp-multisite__steps">
                                 <li>{t('wp.multisiteTab.stepBackup', 'Back up the files and database. If the backup fails, nothing changes.')}</li>
+                                {subdomain && <li>{t('wp.multisiteTab.stepSubdomain', 'Point *.{{host}} at this site. If this fails, WordPress is not touched.', { host: host || 'example.com' })}</li>}
                                 <li>{t('wp.multisiteTab.stepConvert', 'Create the network tables and add the multisite settings to wp-config.php.')}</li>
                                 <li>{t('wp.multisiteTab.stepRewrite', 'Install the network rewrite rules in .htaccess.')}</li>
                                 <li>{t('wp.multisiteTab.stepVerify', 'Check that the site still answers. If any step fails, the site is rolled back.')}</li>
@@ -216,8 +252,8 @@ const MultisiteTab = ({ siteId, site, onUpdate }) => {
                                     onClick={handleEnable}
                                     loading={enabling}
                                     loadingText={t('wp.multisiteTab.enablingShort', 'Enabling…')}
-                                    disabled={!status.can_enable || mode !== 'subdirectory'}
-                                    disabledReason={status.can_enable ? undefined : t('wp.multisiteTab.resolveBlockers', 'Resolve the items listed above first')}
+                                    disabled={!canEnable}
+                                    disabledReason={canEnable ? undefined : t('wp.multisiteTab.resolveBlockers', 'Resolve the items listed above first')}
                                 >
                                     <Network size={15} />
                                     {t('wp.multisiteTab.enableButton', 'Enable multisite')}
@@ -232,6 +268,7 @@ const MultisiteTab = ({ siteId, site, onUpdate }) => {
 
     const networkAdmin = site?.url ? `${site.url.replace(/\/$/, '')}/wp-admin/network/` : null;
     const domain = status.network_domain || '';
+    const subdomainNetwork = status.mode === 'subdomain';
 
     return (
         <div className="app-overview-grid">
@@ -303,7 +340,7 @@ const MultisiteTab = ({ siteId, site, onUpdate }) => {
                             <div className="form-group">
                                 <Label htmlFor="ms-slug">{t('wp.multisiteTab.address', 'Address')}</Label>
                                 <div className="wp-multisite__address">
-                                    <span className="wp-multisite__prefix">{domain ? `${domain}/` : '/'}</span>
+                                    {!subdomainNetwork && <span className="wp-multisite__prefix">{domain ? `${domain}/` : '/'}</span>}
                                     <Input
                                         id="ms-slug"
                                         value={form.slug}
@@ -313,6 +350,7 @@ const MultisiteTab = ({ siteId, site, onUpdate }) => {
                                         disabled={creating}
                                         required
                                     />
+                                    {subdomainNetwork && <span className="wp-multisite__prefix">{`.${domain}`}</span>}
                                 </div>
                                 <p className="hint">{t('wp.multisiteTab.addressHint', 'Lowercase letters, numbers and hyphens.')}</p>
                             </div>

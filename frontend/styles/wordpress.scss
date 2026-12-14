@@ -3167,6 +3167,19 @@
         margin: $space-4 0 $space-3;
     }
 
+    &__setup {
+        margin: $space-3 0;
+        font-size: $font-size-sm;
+
+        ul {
+            margin: $space-1 0 0;
+            padding-left: $space-4;
+            color: $text-secondary;
+        }
+
+        li + li { margin-top: 2px; }
+    }
+
     &__steps {
         margin: $space-3 0;
         padding-left: $space-5;
