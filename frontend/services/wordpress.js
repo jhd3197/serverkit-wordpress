@@ -242,6 +242,22 @@ const wordpressApi = {
         body: { limits }
     }),
 
+    // Multisite: network state + what blocks enabling it.
+    getMultisite: (siteId) => api.request(`${BASE_PATH}/${siteId}/multisite`),
+
+    // Convert the site into a network (backup first; rolls back on failure).
+    enableMultisite: (siteId, mode = 'subdirectory') => api.request(`${BASE_PATH}/${siteId}/multisite`, {
+        method: 'POST',
+        body: { mode }
+    }),
+
+    listNetworkSites: (siteId) => api.request(`${BASE_PATH}/${siteId}/multisite/sites`),
+
+    createNetworkSite: (siteId, { slug, title, email }) => api.request(`${BASE_PATH}/${siteId}/multisite/sites`, {
+        method: 'POST',
+        body: { slug, title, email: email || undefined }
+    }),
+
     // Update plugins. Pass an array of slugs to update specific ones, omit for all.
     updatePlugins: (siteId, plugins) => api.request(`${BASE_PATH}/${siteId}/plugins/update`, {
         method: 'POST',

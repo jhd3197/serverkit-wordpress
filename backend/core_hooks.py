@@ -94,10 +94,14 @@ def _backup_execute(policy, target, kind):
         raise BackupPolicyError(result.get('error') or 'WordPress backup failed')
     storage_path = result.get('backup_path')
     size = result.get('size') or BackupPolicyService._path_size(storage_path)
+    # A Docker site's files are its document root (html.tar.gz); files.tar.gz
+    # is only the stack's compose folder there.
+    docroot = os.path.join(storage_path, 'html.tar.gz')
+    primary = docroot if os.path.exists(docroot) else os.path.join(storage_path, 'files.tar.gz')
     meta = {
         'kind': 'full', 'compression': 'gzip', 'incremental': False,
         'backup_name': result.get('backup_name'), 'includes': ['files', 'database'],
-        'primary_archive': os.path.join(storage_path, 'files.tar.gz'),
+        'primary_archive': primary,
     }
     return storage_path, size, meta
 
@@ -117,12 +121,20 @@ def _backup_restore(policy, target, run, options):
         db_sql = os.path.join(backup_dir or '', 'database.sql')
         if not os.path.exists(db_sql):
             raise BackupPolicyError('Database dump not found in this backup')
-        result = WordPressService.wp_cli(root, ['db', 'import', db_sql])
+        # Docker sites import through the stack's db service (the WordPress
+        # container has no mysql client); host sites through wp db import.
+        result = WordPressService.restore_database_dump(root, db_sql)
         if not result.get('success'):
             raise BackupPolicyError(result.get('error') or 'Database restore failed')
         return
 
     if scope == 'files':
+        from .wp_stack_backup import stack_services
+        if stack_services(root):
+            result = WordPressService.restore_stack_docroot(root, backup_dir or '')
+            if not result.get('success'):
+                raise BackupPolicyError(result.get('error') or 'Files restore failed')
+            return
         files_archive = os.path.join(backup_dir or '', 'files.tar.gz')
         if not os.path.exists(files_archive):
             raise BackupPolicyError('Files archive not found in this backup')

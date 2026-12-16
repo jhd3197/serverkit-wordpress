@@ -12,6 +12,8 @@ from pathlib import Path
 from app import paths
 from app.utils.system import run_privileged, privileged_cmd
 
+from . import wp_stack_backup
+
 
 class WordPressService:
     """Service for WordPress installation and management."""
@@ -379,14 +381,31 @@ define('WP_AUTO_UPDATE_CORE', 'minor');
             return {'success': False, 'error': str(e)}
 
     @classmethod
-    def is_multisite(cls, path: str) -> bool:
-        """Return True if the WordPress install at ``path`` is a multisite network.
+    def multisite_state(cls, path: str) -> Optional[bool]:
+        """True for a multisite network, False for a single site, None when
+        WordPress did not answer (stopped container, broken install).
 
-        Uses ``wp core is-multisite`` (exit 0 = multisite, non-zero = single).
-        Routes through the Docker-aware wp_cli bridge automatically.
+        WP-CLI has no ``core is-multisite`` subcommand (it answers "not a
+        registered subcommand"), so ask WordPress itself. Plugins and themes
+        are skipped so a broken one cannot hide the answer.
         """
-        result = cls.wp_cli(path, ['core', 'is-multisite'])
-        return bool(result.get('success'))
+        result = cls.wp_cli(path, ['eval', '--skip-plugins', '--skip-themes',
+                                   'echo is_multisite() ? "multisite:1" : "multisite:0";'])
+        if not result.get('success'):
+            return None
+        output = result.get('output') or ''
+        if 'multisite:1' in output:
+            return True
+        if 'multisite:0' in output:
+            return False
+        return None
+
+    @classmethod
+    def is_multisite(cls, path: str) -> bool:
+        """Return True if the WordPress install at ``path`` is a multisite
+        network (False when unknown). Routes through the Docker-aware wp_cli
+        bridge automatically."""
+        return bool(cls.multisite_state(path))
 
     @classmethod
     def get_wordpress_info(cls, path: str) -> Optional[Dict]:
@@ -563,8 +582,16 @@ define('WP_AUTO_UPDATE_CORE', 'minor');
                 timeout=600
             )
 
-            # Backup database
-            if include_db:
+            stack = wp_stack_backup.stack_services(path)
+            if stack:
+                # Docker stack: the compose folder above is only the stack's
+                # config. The document root lives in a volume and the database
+                # in the db service, so both are read through Compose.
+                failure = cls._backup_stack(path, backup_path, stack, include_db)
+                if failure:
+                    run_privileged(['rm', '-rf', backup_path])
+                    return {'success': False, 'error': failure}
+            elif include_db:
                 db_backup = os.path.join(backup_path, 'database.sql')
                 result = cls.wp_cli(path, ['db', 'export', db_backup])
                 if not result['success']:
@@ -591,6 +618,64 @@ define('WP_AUTO_UPDATE_CORE', 'minor');
             return {'success': False, 'error': str(e)}
 
     @classmethod
+    def _stack_db_name(cls, path: str, stack: Dict) -> Optional[str]:
+        """The database WordPress uses, provided it lives in this stack's db
+        service. Returns '' when WordPress could not be asked (the dump then
+        uses the db container's own default database) and None when
+        WordPress points at a database outside the stack."""
+        host = cls.wp_cli(path, ['config', 'get', 'DB_HOST'])
+        name = cls.wp_cli(path, ['config', 'get', 'DB_NAME'])
+        if not host.get('success') or not name.get('success'):
+            return ''
+        db_host = (host.get('output') or '').strip().split(':')[0].lower()
+        if db_host and db_host not in [n.lower() for n in stack.get('db_names') or []]:
+            return None
+        return (name.get('output') or '').strip()
+
+    @classmethod
+    def _backup_stack(cls, path: str, backup_path: str, stack: Dict, include_db: bool) -> Optional[str]:
+        """Write html.tar.gz (+ database.sql) for a Docker-stack site; return
+        an error message, or None on success."""
+        docroot = wp_stack_backup.archive_docroot(
+            path, os.path.join(backup_path, 'html.tar.gz'), stack=stack)
+        if not docroot['success']:
+            return f"Document root backup failed: {docroot['error']}"
+        if not include_db:
+            return None
+        db_name = cls._stack_db_name(path, stack)
+        if db_name is None:
+            return ('Database backup failed: WordPress uses a database outside this '
+                    'stack; back it up separately')
+        dump = wp_stack_backup.dump_database(
+            path, os.path.join(backup_path, 'database.sql'), db_name=db_name, stack=stack)
+        if not dump['success']:
+            return f"Database backup failed: {dump['error']}"
+        return None
+
+    @classmethod
+    def restore_database_dump(cls, path: str, sql_path: str) -> Dict:
+        """Import ``sql_path`` into the site's database: through the stack's
+        db service for a Docker site, through ``wp db import`` otherwise."""
+        stack = wp_stack_backup.stack_services(path)
+        if stack:
+            db_name = cls._stack_db_name(path, stack)
+            if db_name is None:
+                return {'success': False,
+                        'error': 'WordPress uses a database outside this stack; restore it separately'}
+            return wp_stack_backup.import_database(path, sql_path, db_name=db_name, stack=stack)
+        return cls.wp_cli(path, ['db', 'import', sql_path])
+
+    @classmethod
+    def restore_stack_docroot(cls, path: str, backup_path: str) -> Dict:
+        """Put a Docker site's document root (html.tar.gz) back into its
+        container. Host sites restore their folder from files.tar.gz instead."""
+        stack = wp_stack_backup.stack_services(path)
+        if not stack:
+            return {'success': False, 'error': 'Not a Docker-stack site'}
+        return wp_stack_backup.restore_docroot(
+            path, os.path.join(backup_path, 'html.tar.gz'), stack=stack)
+
+    @classmethod
     def list_backups(cls, site_name: str = None) -> List[Dict]:
         """List available backups."""
         backups = []
@@ -608,9 +693,10 @@ define('WP_AUTO_UPDATE_CORE', 'minor');
                     # Get backup info
                     files_backup = os.path.join(backup_path, 'files.tar.gz')
                     db_backup = os.path.join(backup_path, 'database.sql')
+                    docroot_backup = os.path.join(backup_path, 'html.tar.gz')
 
                     size = 0
-                    for f in [files_backup, db_backup]:
+                    for f in [files_backup, db_backup, docroot_backup]:
                         if os.path.exists(f):
                             size += os.path.getsize(f)
 
@@ -646,6 +732,9 @@ define('WP_AUTO_UPDATE_CORE', 'minor');
             files_backup = os.path.join(backup_path, 'files.tar.gz')
             db_backup = os.path.join(backup_path, 'database.sql')
 
+            if wp_stack_backup.stack_services(target_path):
+                return cls._restore_stack_backup(backup_path, target_path)
+
             # Restore files
             if os.path.exists(files_backup):
                 # Remove existing files
@@ -671,6 +760,26 @@ define('WP_AUTO_UPDATE_CORE', 'minor');
 
         except Exception as e:
             return {'success': False, 'error': str(e)}
+
+    @classmethod
+    def _restore_stack_backup(cls, backup_path: str, target_path: str) -> Dict:
+        """Restore a Docker site's document root and database. The compose
+        folder is left alone: it defines the running stack, and an older copy
+        could point at a runtime image that no longer exists."""
+        docroot = os.path.join(backup_path, 'html.tar.gz')
+        db_backup = os.path.join(backup_path, 'database.sql')
+        if not os.path.exists(docroot) and not os.path.exists(db_backup):
+            return {'success': False,
+                    'error': 'This backup holds no document root or database for a Docker site'}
+        if os.path.exists(docroot):
+            result = cls.restore_stack_docroot(target_path, backup_path)
+            if not result['success']:
+                return {'success': False, 'error': f"Files restore failed: {result['error']}"}
+        if os.path.exists(db_backup):
+            result = cls.restore_database_dump(target_path, db_backup)
+            if not result['success']:
+                return {'success': False, 'error': f"Database restore failed: {result.get('error')}"}
+        return {'success': True, 'message': 'Backup restored successfully'}
 
     @classmethod
     def delete_backup(cls, backup_name: str) -> Dict:
@@ -909,10 +1018,28 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
         return cls._canonical_site_url(app) if app else None
 
     @classmethod
+    def _network_url_change_error(cls, app) -> Optional[str]:
+        """Why a URL change must not run on this site, or None. A multisite
+        network keeps its host in DOMAIN_CURRENT_SITE and the wp_site/wp_blogs
+        tables too, so the single-site search-replace would break it."""
+        state = cls.multisite_state(app.root_path)
+        if state is None:
+            from app.models import WordPressSite
+            site = WordPressSite.query.filter_by(application_id=app.id).first()
+            state = bool(site and site.multisite)
+        if state:
+            return ('This site is a multisite network. Changing a network\'s URL is not '
+                    'supported yet; it would leave the network on the old address.')
+        return None
+
+    @classmethod
     def preview_url_change(cls, app, new_url: str) -> Dict:
         """Dry-run a URL change: per-pair replacement counts, no mutation."""
         if not app or not app.root_path:
             return {'success': False, 'error': 'Site has no application/root path'}
+        network = cls._network_url_change_error(app)
+        if network:
+            return {'success': False, 'error': network}
         new_url = cls._normalize_url(new_url)
         if not new_url:
             return {'success': False, 'error': 'A valid new URL (including http:// or https://) is required'}
@@ -947,6 +1074,9 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
         """
         if not app or not app.root_path:
             return {'success': False, 'error': 'Site has no application/root path'}
+        network = cls._network_url_change_error(app)
+        if network:
+            return {'success': False, 'error': network}
         new_url = cls._normalize_url(new_url)
         if not new_url:
             return {'success': False, 'error': 'A valid new URL (including http:// or https://) is required'}
@@ -1777,9 +1907,12 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
 
         # Refresh the multisite flag from reality (single-site detail only;
         # never added to the hot list endpoint get_sites). One cheap wp_cli probe.
+        # An unknown answer (container stopped) keeps the stored flag.
         if site.application and site.application.root_path:
-            detected = cls.is_multisite(site.application.root_path)
-            if detected != site.multisite:
+            detected = cls.multisite_state(site.application.root_path)
+            if detected is None:
+                detected = bool(site.multisite)
+            elif detected != site.multisite:
                 site.multisite = detected
                 from app import db
                 db.session.commit()
@@ -1880,7 +2013,7 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
 
     # WordPress core line baked into every managed stack's image tag. Kept in sync
     # with the template default (backend/templates/wordpress.yaml) and wp_version below.
-    WP_CORE = '7.1.3'
+    WP_CORE = '7.1.4'
 
     @classmethod
     def create_site(cls, name: str, admin_email: str, user_id: int, admin_user: str = 'admin',
