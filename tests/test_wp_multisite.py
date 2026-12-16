@@ -468,6 +468,7 @@ class SubdomainWorld:
         ms = _ms()
         self.events = []
         self.vhosts = []
+        self.names = []
         self.cert_ok = cert_ok
         self.vhost_ok = vhost_ok
         config = SimpleNamespace(id=7, name='CF', provider=provider) if provider else None
@@ -490,6 +491,8 @@ class SubdomainWorld:
             from app.models.wordpress_site import WordPressSite
             s = WordPressSite.query.filter_by(application_id=app.id).first()
             self.vhosts.append((s.multisite_mode, s.network_domain))
+            # The names core would really serve, not just what the row says.
+            self.names.append(SiteDomainService.app_vhost_kwargs(app)[0]['domains'])
             self.events.append(('vhost', s.multisite_mode))
             if not self.vhost_ok:
                 return {'nginx': None, 'warning': 'nginx -t failed'}
@@ -574,6 +577,7 @@ def test_enable_subdomain_happy_path(app, tmp_path, fake_wp, quiet_backup, monke
     assert res['mode'] == 'subdomain' and f'*.{HOST}' in res['message']
     # DNS, certificate and vhost come before WordPress is converted.
     assert world.events == [('dns', f'*.{HOST}', '203.0.113.9'), ('cert', HOST), ('vhost', 'subdomain')]
+    assert world.names == [[HOST, f'*.{HOST}']]
     convert = next(c for c in fake_wp.calls if c[:2] == ['core', 'multisite-convert'])
     assert '--subdomains' in convert and '--base=/' in convert
     rules = next(c for c in fake_wp.calls if c[0] == 'eval' and 'SKHTACCESS' in c[-1])
@@ -603,6 +607,7 @@ def test_enable_subdomain_vhost_failure_is_undone(app, tmp_path, fake_wp, quiet_
     assert not any(c[:2] == ['core', 'multisite-convert'] for c in fake_wp.calls)
     # Written with the wildcard, then rewritten without it.
     assert world.vhosts == [('subdomain', HOST), (None, None)]
+    assert world.names == [[HOST, f'*.{HOST}'], [HOST]] and not site.multisite
     assert site.multisite_mode is None and site.network_domain is None
 
 
@@ -618,6 +623,7 @@ def test_enable_subdomain_rollback_takes_the_wildcard_back(app, tmp_path, fake_w
     res = ms.enable(site, a, 'subdomain')
     assert res['success'] is False and res['rolled_back'] is True, res
     assert world.vhosts == [('subdomain', HOST), (None, None)]
+    assert world.names == [[HOST, f'*.{HOST}'], [HOST]] and not site.multisite
     assert site.multisite_mode is None and row.ssl_enabled is False and row.ssl_certificate_path is None
 
 

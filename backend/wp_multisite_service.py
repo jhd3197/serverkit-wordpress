@@ -364,11 +364,11 @@ def _prepare_subdomain(site, app, plan: Dict) -> Dict:
 
     row = _host_domain(app, host)
     before = (row.ssl_enabled, row.ssl_certificate_path, row.ssl_key_path,
-              site.multisite_mode, site.network_domain)
+              site.multisite, site.multisite_mode, site.network_domain)
 
     def undo():
         (row.ssl_enabled, row.ssl_certificate_path, row.ssl_key_path,
-         site.multisite_mode, site.network_domain) = before
+         site.multisite, site.multisite_mode, site.network_domain) = before
         db.session.commit()
         SiteDomainService.write_app_vhost(app)
 
@@ -383,6 +383,9 @@ def _prepare_subdomain(site, app, plan: Dict) -> Dict:
         row.ssl_key_path = cert.get('private_key_path')
         notes.append(f'Issued a certificate for {host} and *.{host}.')
 
+    # Core adds *.<host> only for a site flagged as a network, so the flag
+    # goes up before the vhost is written; undo() takes it back.
+    site.multisite = True
     site.multisite_mode = 'subdomain'
     site.network_domain = host
     db.session.commit()
