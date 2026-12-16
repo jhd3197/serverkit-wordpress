@@ -9,7 +9,7 @@
   "homepage": "https://github.com/jhd3197/serverkit-wordpress",
   "repository": "https://github.com/jhd3197/serverkit-wordpress",
   "permissions": ["shell", "filesystem", "network", "docker", "database"],
-  "min_panel_version": "1.11.18",
+  "min_panel_version": "1.11.51",
   "sdk_version": "^1.6.0",
   "frontend_entry": "dist/index.mjs",
   "entry_point": "wordpress:wordpress_bp",
