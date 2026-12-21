@@ -1,5 +1,69 @@
 # ServerKit WordPress
 
+## Optional administrator two-factor enrollment
+
+In a managed site's **Plugins** tab, a panel administrator can choose
+**Check enrollment**. This reads the number of WordPress administrators
+with at least one enabled and configured method in the
+[Two Factor plugin](https://wordpress.org/plugins/two-factor/). Each account
+counts once. The panel receives only totals or an unknown status. It never
+receives account details or codes from the check.
+
+To opt in on one site, choose **Fill in plugin name**, review the existing
+install form, then select **Install and activate Two Factor**. If installed
+but inactive, use its switch. Each administrator can set up a method under
+**Users → Profile → Two-Factor Options** in WordPress. Repeat the check to
+refresh the totals. Installation alone does not enroll administrators.
+
+The check requires an existing WP-CLI installation and a single site with
+up to 100 administrators. It reports unknown for missing or incompatible
+plugins, ambiguous provider results, multisite or an incomplete read.
+It does not verify sign-in policies, enforce enrollment or change accounts.
+
+## Configuración opcional de la autenticación en dos pasos
+
+En **Plugins** de cada sitio, un administrador del panel puede seleccionar
+**Consultar configuración**. El resultado indica cuántos administradores
+de WordPress tienen al menos un método activo y configurado en el
+[plugin Two Factor](https://wordpress.org/plugins/two-factor/).
+Cada cuenta se cuenta una sola vez. El panel recibe únicamente totales
+o un estado desconocido, sin datos de cuentas ni códigos.
+
+Para usarlo en un sitio, selecciona **Rellenar nombre del plugin**, revisa
+el formulario y pulsa **Instalar y activar Two Factor**. Si ya está instalado,
+actívalo con su interruptor. Cada administrador puede configurar su método
+en **Usuarios → Perfil → Opciones de doble factor** de WordPress.
+Repite la consulta para actualizar los totales. La instalación por sí
+sola no configura las cuentas.
+
+La consulta requiere WP-CLI instalado y un único sitio con un máximo de
+100 administradores. El estado será desconocido si falta el plugin, hay
+incompatibilidades, el proveedor es ambiguo, se usa multisitio o la lectura
+está incompleta. La consulta no verifica políticas de acceso, no obliga a
+activar un método ni modifica cuentas.
+
+### API references / Referencias de la API
+
+- [WordPress administrator role queries](https://developer.wordpress.org/reference/classes/wp_user_query/)
+- [WP-CLI eval](https://developer.wordpress.org/cli/commands/eval/)
+- [Two Factor 0.17.0 public methods](https://github.com/WordPress/two-factor/blob/0.17.0/class-two-factor-core.php)
+  `get_enabled_providers_for_user` and `get_available_providers_for_user`
+
+## Review staging changes before promotion (1.0.8)
+
+Review the target, selected directories and database operations before
+promoting. For a live store, choose **Code only** and leave uploads unchecked
+to preserve new orders, edits and media. A database promotion can overwrite
+newer orders. The review shows the selected operations, not individual rows.
+
+With target backups enabled, a failed backup stops the promotion. Promotion
+history offers separate file and database restores when their backups are
+available. Restoring either can overwrite later changes in that scope.
+
+Publish 1.0.8 only after ServerKit 1.12.1 ships. It requires the panel's
+file snapshots, database exclusion handling and `rollback_scope` support.
+Keep 1.0.7 on older compatible panels until the panel is upgraded.
+
 ## PHP security repair (1.0.4)
 
 For existing managed Docker sites, open the site's PHP tab and select **Update
@@ -63,7 +127,7 @@ From inside the panel instead:
 - **Zip or URL:** Extensions → *Install manually* → paste this repo's URL or
   upload the release zip.
 
-Requires ServerKit ≥ 1.7.81 (panel SDK ^1.2.0). API prefixes and route shapes
+Requires ServerKit ≥ 1.12.1 (panel SDK ^1.6.0). API prefixes and route shapes
 are unchanged from the pre-extraction builtin (`/api/v1/wordpress*`), so the
 CLI, LocalKit, and existing integrations keep working.
 

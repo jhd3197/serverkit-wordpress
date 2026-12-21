@@ -1066,6 +1066,19 @@ def get_plugins(app_id):
     return jsonify({'plugins': plugins}), 200
 
 
+@wordpress_bp.route('/sites/<int:site_id>/plugins/two-factor/enrollment', methods=['GET'])
+@admin_required
+def two_factor_enrollment(site_id):
+    """Read aggregate enrollment only for the requested managed WordPress site."""
+    from .wp_two_factor import enrollment
+
+    site = WordPressSite.query.get(site_id)
+    if not site or not site.application:
+        return jsonify({'error': 'Not found'}), 404
+    result = enrollment(site.application.root_path)
+    return jsonify(result), 200, {'Cache-Control': 'no-store'}
+
+
 @wordpress_bp.route('/sites/<int:app_id>/plugins', methods=['POST'])
 @jwt_required()
 @admin_required

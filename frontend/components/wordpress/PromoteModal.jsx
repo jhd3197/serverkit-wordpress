@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { ArrowRight, Shield } from 'lucide-react';
+import { environmentName, promotionReview } from './promotionReview';
 import wordpressApi from '../../services/wordpress';
 import { Spinner } from 'serverkit-sdk';
 import { Modal } from 'serverkit-sdk';
@@ -46,22 +47,14 @@ const PromoteModal = ({ sourceEnv, targetEnv, onClose, onPromote }) => {
 
     async function handleSubmit(e) {
         e.preventDefault();
+        if (loading || review.missingPaths || review.conflicts.length) return;
         setLoading(true);
         try {
-            const submitConfig = { ...config };
-            if (submitConfig.sanitization_profile_id) {
-                submitConfig.sanitization_profile_id = Number(submitConfig.sanitization_profile_id);
-            } else {
-                delete submitConfig.sanitization_profile_id;
-            }
-            const toList = (s) => (s || '').split(',').map(t => t.trim()).filter(Boolean);
-            submitConfig.exclude_tables = toList(config.exclude_tables);
-            submitConfig.truncate_tables = toList(config.truncate_tables);
             await onPromote({
                 source_env_id: sourceEnv.id,
                 target_env_id: targetEnv.id,
                 type: promotionType,
-                config: submitConfig
+                config: review.options
             });
         } finally {
             setLoading(false);
@@ -73,7 +66,8 @@ const PromoteModal = ({ sourceEnv, targetEnv, onClose, onPromote }) => {
     }
 
     const sourceType = sourceEnv.environment_type || 'development';
-    const targetType = targetEnv.environment_type || 'staging';
+    const targetType = targetEnv.is_production ? 'production' : targetEnv.environment_type || 'staging';
+    const review = promotionReview(promotionType, config);
 
     return (
         <Modal open={true} onClose={onClose} title={t('wp.promoteModal.promoteEnvironment', 'Promote environment')} size="lg">
@@ -81,12 +75,12 @@ const PromoteModal = ({ sourceEnv, targetEnv, onClose, onPromote }) => {
                 <div className="promote-direction">
                     <div className={`promote-env-pill ${sourceType}`}>
                         <span className="promote-env-type">{sourceType}</span>
-                        <span className="promote-env-name">{sourceEnv.name}</span>
+                        <span className="promote-env-name">{environmentName(sourceEnv)}</span>
                     </div>
                     <ArrowRight size={20} className="promote-arrow" />
                     <div className={`promote-env-pill ${targetType}`}>
                         <span className="promote-env-type">{targetType}</span>
-                        <span className="promote-env-name">{targetEnv.name}</span>
+                        <span className="promote-env-name">{environmentName(targetEnv)}</span>
                     </div>
                 </div>
 
@@ -190,14 +184,14 @@ const PromoteModal = ({ sourceEnv, targetEnv, onClose, onPromote }) => {
                                     {t('wp.promoteModal.sanitizationProfile', 'Sanitization profile')}
                                 </Label>
                                 <Select
-                                    value={config.sanitization_profile_id}
-                                    onValueChange={v => handleConfigChange('sanitization_profile_id', v)}
+                                    value={config.sanitization_profile_id || 'manual'}
+                                    onValueChange={v => handleConfigChange('sanitization_profile_id', v === 'manual' ? '' : v)}
                                 >
                                     <SelectTrigger>
                                         <SelectValue placeholder={t('wp.promoteModal.manualConfiguration', 'Manual configuration')} />
                                     </SelectTrigger>
                                     <SelectContent>
-                                        <SelectItem value="">{t('wp.promoteModal.manualConfiguration2', 'Manual configuration')}</SelectItem>
+                                        <SelectItem value="manual">{t('wp.promoteModal.manualConfiguration2', 'Manual configuration')}</SelectItem>
                                         {profiles.map(p => (
                                             <SelectItem key={p.id} value={String(p.id)}>
                                                 {p.name}{p.is_default ? ' (default)' : ''}{p.is_builtin ? '' : ' (custom)'}
@@ -242,25 +236,48 @@ const PromoteModal = ({ sourceEnv, targetEnv, onClose, onPromote }) => {
                         />
                         <span>{t('wp.promoteModal.createSnapshotOfTargetBeforePromoting', 'Create snapshot of target before promoting')}</span>
                     </label>
-                    <span className="form-hint">{t('wp.promoteModal.recommendedAllowsRollbackIfSomethingGoes', 'Recommended. Allows rollback if something goes wrong.')}</span>
+                    {!config.backup_target_first && (
+                        <span className="error-message">{t('wp.promoteModal.noBackup', 'This promotion will skip the safety backup.')}</span>
+                    )}
                 </div>
 
-                {targetType === 'production' && (
-                    <div className="alert alert-warning">
-                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
-                            <line x1="12" y1="9" x2="12" y2="13" />
-                            <line x1="12" y1="17" x2="12.01" y2="17" />
-                        </svg>
-                        <span>{t('wp.promoteModal.youArePromotingTo', 'You are promoting to')} <strong>{t('wp.promoteModal.production', 'production')}</strong>. {t('wp.promoteModal.thisWillAffectTheLiveSite', 'This will affect the live site.')}</span>
+                <div className="promote-warning" aria-live="polite">
+                    <Shield size={18} aria-hidden="true" />
+                    <div>
+                        <strong>{t('wp.promoteModal.changesOn', 'Changes on {{name}}', { name: environmentName(targetEnv) })}</strong>
+                        {targetType === 'production' && <p>{t('wp.promoteModal.thisWillAffectTheLiveSite', 'This will affect the live site.')}</p>}
+                        {review.paths.length > 0 && (
+                            <p>{t('wp.promoteModal.syncPaths', 'Sync {{paths}}. Files absent from the source may be removed.', { paths: review.paths.join(', ') })}</p>
+                        )}
+                        {review.missingPaths && <p className="error-message">{t('wp.promoteModal.selectPath', 'Select at least one directory.')}</p>}
+                        <p>{review.changesDatabase
+                            ? t('wp.promoteModal.replaceData', 'Import the source database. Newer orders, accounts and edits on the target may be lost.')
+                            : t('wp.promoteModal.keepData', 'The target database stays in place.')}</p>
+                        {review.options.exclude_tables?.length > 0 && (
+                            <p>{t('wp.promoteModal.excluded', 'Skip {{tables}} during export.', { tables: review.options.exclude_tables.join(', ') })}</p>
+                        )}
+                        {review.options.truncate_tables?.length > 0 && (
+                            <p>{t('wp.promoteModal.emptied', 'Import {{tables}} without rows.', { tables: review.options.truncate_tables.join(', ') })}</p>
+                        )}
+                        {review.conflicts.length > 0 && (
+                            <p className="error-message">{t('wp.promoteModal.conflict', 'Choose either exclude or truncate for {{tables}}.', { tables: review.conflicts.join(', ') })}</p>
+                        )}
+                        {targetType === 'production' && (review.changesDatabase || review.options.include_uploads) && (
+                            <Button type="button" size="sm" variant="outline" disabled={loading} onClick={() => {
+                                setPromotionType('code');
+                                handleConfigChange('include_uploads', false);
+                            }}>
+                                {t('wp.promoteModal.keepLive', 'Switch to code only and keep live uploads')}
+                            </Button>
+                        )}
                     </div>
-                )}
+                </div>
 
                 <div className="modal-actions">
                     <Button type="button" variant="outline" onClick={onClose} disabled={loading}>
                         {t('wp.promoteModal.cancel', 'Cancel')}
                     </Button>
-                    <Button type="submit" disabled={loading}>
+                    <Button type="submit" disabled={loading || review.missingPaths || review.conflicts.length > 0}>
                         {loading ? <><Spinner size="sm" /> {t('wp.promoteModal.promoting', 'Promoting…')}</> : t('wp.promoteModal.promote', 'Promote')}
                     </Button>
                 </div>

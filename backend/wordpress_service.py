@@ -69,19 +69,23 @@ define('WP_AUTO_UPDATE_CORE', 'minor');
             shutil.rmtree(staging, ignore_errors=True)
 
     @classmethod
-    def wp_cli(cls, path: str, command: List[str], user: str = 'www-data', timeout: int = None) -> Dict:
+    def wp_cli(cls, path: str, command: List[str], user: str = 'www-data', timeout: int = None,
+               *, install_if_missing: bool = True) -> Dict:
         """Execute a WP-CLI command. Auto-detects Docker-based sites.
 
         ``timeout`` overrides the default per-call wall-clock limit; pass a
         generous value for long operations like ``db export``/``db import`` so a
-        large database is never truncated mid-restore.
+        large database is never truncated mid-restore. Read-only checks can
+        set install_if_missing=False to leave the host or container alone.
         """
         # Check if this is a Docker-based site (has docker-compose.yml)
         compose_file = os.path.join(path, 'docker-compose.yml')
         if os.path.exists(compose_file):
-            return cls._wp_cli_docker(path, command, timeout=timeout)
+            return cls._wp_cli_docker(path, command, timeout=timeout, install_if_missing=install_if_missing)
 
         if not cls.is_wp_cli_installed():
+            if not install_if_missing:
+                return {'success': False, 'error': 'WP-CLI unavailable'}
             install_result = cls.install_wp_cli()
             if not install_result['success']:
                 return install_result
@@ -107,7 +111,8 @@ define('WP_AUTO_UPDATE_CORE', 'minor');
             return {'success': False, 'error': str(e)}
 
     @classmethod
-    def _wp_cli_docker(cls, path: str, command: List[str], timeout: int = None) -> Dict:
+    def _wp_cli_docker(cls, path: str, command: List[str], timeout: int = None,
+                       *, install_if_missing: bool = True) -> Dict:
         """Execute a WP-CLI command inside a Docker WordPress container."""
         # Resolve container name from the Application record
         container_name = None
@@ -127,6 +132,8 @@ define('WP_AUTO_UPDATE_CORE', 'minor');
                 capture_output=True, text=True, timeout=10
             )
             if check.returncode != 0:
+                if not install_if_missing:
+                    return {'success': False, 'error': 'WP-CLI unavailable'}
                 # Install WP-CLI inside the container
                 install_cmd = (
                     'curl -sO https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar'
