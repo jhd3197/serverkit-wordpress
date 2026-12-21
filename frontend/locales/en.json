@@ -524,6 +524,23 @@
             "visit2": "Visit",
             "wpCli": "WP-CLI"
         },
+        "twoFactor": {
+            "title": "Administrator two-factor authentication",
+            "intro": "Check how many administrators have configured the Two Factor plugin on this site. Only totals are shown.",
+            "total": "Administrators with a configured method · {{enrolled}} of {{administrators}}",
+            "setup": "Each administrator chooses a method in WordPress under Users → Profile → Two-Factor Options. This check does not enforce enrollment.",
+            "guide": "Two Factor on WordPress.org",
+            "check": "Check enrollment",
+            "checking": "Checking…",
+            "prefill": "Fill in plugin name",
+            "install": "Install and activate Two Factor",
+            "missing": "Enrollment unknown. Two Factor is missing. To opt in, enter two-factor below and confirm installation for this site.",
+            "inactive": "Enrollment unknown. To opt in, activate Two Factor with its switch below, then check again.",
+            "unsupported": "Enrollment unknown. The installed plugin or provider configuration is unsupported.",
+            "multisite": "Enrollment unknown. This check supports single sites only.",
+            "limit": "Enrollment unknown. This check supports up to 100 administrators.",
+            "unavailable": "Enrollment unknown. Check that WordPress and WP-CLI are available, then try again."
+        },
         "pluginsTab": {
             "activate": "Activate {{name}}",
             "active": "Active",

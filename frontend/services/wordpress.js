@@ -139,6 +139,7 @@ const wordpressApi = {
 
     // Plugins
     getPlugins: (siteId) => api.request(`${BASE_PATH}/${siteId}/plugins`),
+    getTwoFactorEnrollment: (siteId) => api.request(`${BASE_PATH}/${siteId}/plugins/two-factor/enrollment`),
 
     installPlugin: (siteId, data) => api.request(`${BASE_PATH}/${siteId}/plugins`, {
         method: 'POST',

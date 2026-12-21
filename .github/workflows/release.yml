@@ -91,7 +91,7 @@ jobs:
           npm ci
           npm run build
 
-      - name: Test the promotion review
+      - name: Test frontend workflows
         working-directory: frontend
         run: npm test
 

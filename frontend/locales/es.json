@@ -524,6 +524,23 @@
             "visit2": "Visitar",
             "wpCli": "WP-CLI"
         },
+        "twoFactor": {
+            "title": "Autenticación en dos pasos para administradores",
+            "intro": "Consulta cuántos administradores han configurado el plugin Two Factor en este sitio. Solo se muestran los totales.",
+            "total": "Administradores con un método configurado · {{enrolled}} de {{administrators}}",
+            "setup": "Cada administrador elige un método en WordPress desde Usuarios → Perfil → Opciones de doble factor. Esta consulta no obliga a activar la verificación.",
+            "guide": "Two Factor en WordPress.org",
+            "check": "Consultar configuración",
+            "checking": "Consultando…",
+            "prefill": "Rellenar nombre del plugin",
+            "install": "Instalar y activar Two Factor",
+            "missing": "Estado desconocido. Falta Two Factor. Para usarlo, introduce two-factor en el campo de abajo y confirma la instalación en este sitio.",
+            "inactive": "Estado desconocido. Para usar Two Factor, actívalo con el interruptor de abajo y vuelve a consultar.",
+            "unsupported": "Estado desconocido. El plugin instalado o la configuración del proveedor no son compatibles.",
+            "multisite": "Estado desconocido. Esta consulta solo admite instalaciones de un único sitio.",
+            "limit": "Estado desconocido. Esta consulta admite hasta 100 administradores.",
+            "unavailable": "Estado desconocido. Comprueba que WordPress y WP-CLI estén disponibles y vuelve a intentarlo."
+        },
         "pluginsTab": {
             "activate": "Activar {{name}}",
             "active": "Activo",

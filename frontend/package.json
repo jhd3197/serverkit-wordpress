@@ -4,7 +4,7 @@
   "type": "module",
   "version": "1.0.0",
   "scripts": {
-    "test": "node --test tests/promotionReview.test.mjs",
+    "test": "node --test tests/promotionReview.test.mjs tests/twoFactorSummary.test.mjs",
     "build": "vite build && node ../scripts/check-bundle.mjs"
   },
   "devDependencies": {

@@ -40,7 +40,7 @@ jobs:
       - name: Check the bundle is browser-safe
         run: node scripts/check-bundle.mjs frontend/dist/index.mjs
 
-      - name: Test the promotion review
+      - name: Test frontend workflows
         working-directory: frontend
         run: npm test
 
@@ -48,7 +48,7 @@ jobs:
         run: bash scripts/build-zip.sh
 
   promotions:
-    name: Promotion and recovery
+    name: WordPress integration
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -81,9 +81,13 @@ jobs:
       - name: Test the panel backup and rollback behavior
         working-directory: panel/backend
         run: python -m pytest tests/test_promotion_safety.py -q
-      - name: Test WordPress promotion routes with panel fixtures
+      - name: Test promotions and Two Factor with panel and PHP fixtures
         working-directory: panel/backend
         env:
           PYTHONPATH: ${{ github.workspace }}/panel/backend/tests
           SERVERKIT_WORDPRESS_DIR: ${{ github.workspace }}/wordpress
-        run: python -m pytest -p conftest "$SERVERKIT_WORDPRESS_DIR/tests/test_wp_promote_deploy_job.py" -q
+        run: |
+          php --version
+          python -m pytest -p conftest --rootdir="$SERVERKIT_WORDPRESS_DIR" -q \
+            "$SERVERKIT_WORDPRESS_DIR/tests/test_wp_promote_deploy_job.py" \
+            "$SERVERKIT_WORDPRESS_DIR/tests/test_wp_two_factor.py"

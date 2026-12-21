@@ -11,10 +11,13 @@ import { Switch } from 'serverkit-sdk';
 import { SkeletonBoundary } from 'serverkit-sdk';
 import { ListItemSkeleton } from './wpDetailShared';
 import { useTranslation } from 'serverkit-sdk';
+import { useAuth } from 'serverkit-sdk';
+import TwoFactorEnrollment from './TwoFactorEnrollment';
 
 // Plugins Tab
 const PluginsTab = ({ siteId }) => {
     const { t } = useTranslation();
+    const { user } = useAuth();
     const toast = useToast();
     const [plugins, setPlugins] = useState([]);
     const [loading, setLoading] = useState(true);
@@ -168,6 +171,14 @@ const PluginsTab = ({ siteId }) => {
                 <h3>{t('wp.pluginsTab.plugins', 'Plugins')}</h3>
             </div>
 
+            {user?.role === 'admin' && (
+                <TwoFactorEnrollment
+                    siteId={siteId}
+                    canPrefill={!newPlugin.trim() && !installing && !plugins.some(p => p.name === 'two-factor')}
+                    onPrefill={() => setNewPlugin('two-factor')}
+                />
+            )}
+
             <form className="install-form" onSubmit={handleInstall}>
                 <Input
                     type="text"
@@ -176,7 +187,10 @@ const PluginsTab = ({ siteId }) => {
                     placeholder={t('wp.pluginsTab.pluginSlugEGAkismetWoocommerce', 'Plugin slug (e.g. akismet, woocommerce)')}
                 />
                 <Button type="submit" disabled={installing}>
-                    {installing ? t('wp.pluginsTab.installing', 'Installing…') : t('wp.pluginsTab.installPlugin', 'Install plugin')}
+                    {installing ? t('wp.pluginsTab.installing', 'Installing…')
+                        : newPlugin.trim() === 'two-factor'
+                            ? t('wp.twoFactor.install', 'Install and activate Two Factor')
+                            : t('wp.pluginsTab.installPlugin', 'Install plugin')}
                 </Button>
             </form>
 
