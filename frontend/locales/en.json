@@ -561,6 +561,16 @@
             "updatingFromLibrary": "Updating {{slug}} from library…"
         },
         "promoteModal": {
+            "changesOn": "Changes on {{name}}",
+            "conflict": "Choose either exclude or truncate for {{tables}}.",
+            "emptied": "Import {{tables}} without rows.",
+            "excluded": "Skip {{tables}} during export.",
+            "keepData": "The target database stays in place.",
+            "keepLive": "Switch to code only and keep live uploads",
+            "noBackup": "This promotion will skip the safety backup.",
+            "replaceData": "Import the source database. Newer orders, accounts and edits on the target may be lost.",
+            "selectPath": "Select at least one directory.",
+            "syncPaths": "Sync {{paths}}. Files absent from the source may be removed.",
             "cancel": "Cancel",
             "codeOnly": "Code only",
             "codeOptions": "Code options",
@@ -1213,6 +1223,10 @@
             "updatedOfSiteS": "Updated {{updated}} of {{total}} site(s)"
         },
         "wordPressProject": {
+            "confirmRestoreDatabase": "Restore the database on {{name}} from before promotion #{{id}}? This can overwrite newer orders and edits. Files stay in place.",
+            "confirmRestoreFiles": "Restore the directories on {{name}} to their state before promotion #{{id}}? Later file changes in those directories will be lost. The database stays in place.",
+            "restoreDatabase": "Restore database",
+            "restoreFiles": "Restore files",
             "activity": "Activity",
             "activityLog": "Activity log",
             "alreadyExists": "already exists",

@@ -1,5 +1,20 @@
 # ServerKit WordPress
 
+## Review staging changes before promotion (1.0.8)
+
+Review the target, selected directories and database operations before
+promoting. For a live store, choose **Code only** and leave uploads unchecked
+to preserve new orders, edits and media. A database promotion can overwrite
+newer orders. The review shows the selected operations, not individual rows.
+
+With target backups enabled, a failed backup stops the promotion. Promotion
+history offers separate file and database restores when their backups are
+available. Restoring either can overwrite later changes in that scope.
+
+Publish 1.0.8 only after ServerKit 1.12.1 ships. It requires the panel's
+file snapshots, database exclusion handling and `rollback_scope` support.
+Keep 1.0.7 on older compatible panels until the panel is upgraded.
+
 ## PHP security repair (1.0.4)
 
 For existing managed Docker sites, open the site's PHP tab and select **Update
@@ -63,7 +78,7 @@ From inside the panel instead:
 - **Zip or URL:** Extensions → *Install manually* → paste this repo's URL or
   upload the release zip.
 
-Requires ServerKit ≥ 1.7.81 (panel SDK ^1.2.0). API prefixes and route shapes
+Requires ServerKit ≥ 1.12.1 (panel SDK ^1.6.0). API prefixes and route shapes
 are unchanged from the pre-extraction builtin (`/api/v1/wordpress*`), so the
 CLI, LocalKit, and existing integrations keep working.
 

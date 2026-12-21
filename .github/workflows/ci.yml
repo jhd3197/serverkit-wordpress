@@ -40,10 +40,50 @@ jobs:
       - name: Check the bundle is browser-safe
         run: node scripts/check-bundle.mjs frontend/dist/index.mjs
 
-      - name: Run frontend tests (if any)
+      - name: Test the promotion review
         working-directory: frontend
-        run: |
-          if jq -e '.scripts.test' package.json >/dev/null; then npm test; else echo "no frontend tests — skipping"; fi
+        run: npm test
 
       - name: Verify release zip builds
         run: bash scripts/build-zip.sh
+
+  promotions:
+    name: Promotion and recovery
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: wordpress
+      - name: Test dev against the panel dev branch and main against the minimum release
+        id: panel
+        env:
+          BRANCH: ${{ github.base_ref || github.ref_name }}
+        run: |
+          ref=dev
+          if [[ "$BRANCH" == main ]]; then
+            ref="v$(jq -er '.min_panel_version' wordpress/plugin.json)"
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: jhd3197/ServerKit
+          ref: ${{ steps.panel.outputs.ref }}
+          path: panel
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: panel/backend/requirements.txt
+      - name: Install panel test dependencies
+        run: python -m pip install -r panel/backend/requirements.txt pytest
+      - name: Test the panel backup and rollback behavior
+        working-directory: panel/backend
+        run: python -m pytest tests/test_promotion_safety.py -q
+      - name: Test WordPress promotion routes with panel fixtures
+        working-directory: panel/backend
+        env:
+          PYTHONPATH: ${{ github.workspace }}/panel/backend/tests
+          SERVERKIT_WORDPRESS_DIR: ${{ github.workspace }}/wordpress
+        run: python -m pytest -p conftest "$SERVERKIT_WORDPRESS_DIR/tests/test_wp_promote_deploy_job.py" -q

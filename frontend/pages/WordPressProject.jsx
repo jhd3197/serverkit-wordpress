@@ -3,6 +3,7 @@ import { useParams, useNavigate, Link } from 'react-router-dom';
 import { Plus, ExternalLink, RefreshCw, GitBranch, Search, Shield, Activity, Settings, ArrowRight, RotateCcw } from 'lucide-react';
 import { useTabParam } from 'serverkit-sdk';
 import wordpressApi from '../services/wordpress';
+import { environmentName, rollbackScope } from '../components/wordpress/promotionReview';
 import { useToast } from 'serverkit-sdk';
 import {
     PipelineView,
@@ -221,10 +222,20 @@ const WordPressProject = () => {
     }, [id, toast]);
 
     const handleRollback = useCallback((promotion) => {
+        const scope = rollbackScope(promotion);
+        if (!scope) return;
+        const values = {
+            name: environmentName(promotion.target_site || { id: promotion.target_site_id }),
+            id: promotion.id,
+        };
         setConfirmDialog({
-            titleKey: 'wp.wordPressProject.rollBackPromotion', title: 'Roll back promotion',
-            message: `Restore the pre-promotion snapshot for "${promotion.target_site?.name || 'target environment'}"? This overwrites the target environment's current database with the snapshot taken just before promotion #${promotion.id}.`,
-            confirmTextKey: 'wp.wordPressProject.rollBack', confirmText: 'Roll back',
+            title: t('wp.wordPressProject.rollBackPromotion', 'Roll back promotion'),
+            message: scope === 'code'
+                ? t('wp.wordPressProject.confirmRestoreFiles', 'Restore the directories on {{name}} to their state before promotion #{{id}}? Later file changes in those directories will be lost. The database stays in place.', values)
+                : t('wp.wordPressProject.confirmRestoreDatabase', 'Restore the database on {{name}} from before promotion #{{id}}? This can overwrite newer orders and edits. Files stay in place.', values),
+            confirmText: scope === 'code'
+                ? t('wp.wordPressProject.restoreFiles', 'Restore files')
+                : t('wp.wordPressProject.restoreDatabase', 'Restore database'),
             variant: 'danger',
             onConfirm: async () => {
                 toast.info(t('wp.wordPressProject.rollingBackPromotion', 'Rolling back promotion…'), { duration: 4000 });
@@ -240,7 +251,7 @@ const WordPressProject = () => {
             },
             onCancel: () => setConfirmDialog(null),
         });
-    }, [id, toast]);
+    }, [id, toast, t]);
 
     const handleRestart = useCallback(async (env) => {
         try {
@@ -589,7 +600,7 @@ const WordPressProject = () => {
                         />
 
                         {/* Promotion History (with rollback) */}
-                        <PromotionHistory projectId={id} onRollback={handleRollback} />
+                        <PromotionHistory projectId={id} pipeline={pipeline} onRollback={handleRollback} />
 
                         {/* Recent Activity Preview */}
                         <div className="pipeline-activity-preview">
@@ -739,8 +750,8 @@ const WordPressProject = () => {
     );
 };
 
-// Promotion History (lists past promotions; rollback available for completed promotions with a pre-promotion snapshot)
-const PromotionHistory = ({ projectId, onRollback }) => {
+// A partially applied promotion can still have a usable recovery point.
+const PromotionHistory = ({ projectId, pipeline, onRollback }) => {
     const { formatDateTime } = useFormat();
     const { t } = useTranslation();
     const [promotions, setPromotions] = useState([]);
@@ -758,7 +769,7 @@ const PromotionHistory = ({ projectId, onRollback }) => {
         }
     }, [projectId]);
 
-    useEffect(() => { load(); }, [load]);
+    useEffect(() => { load(); }, [load, pipeline]);
 
     if (loading || promotions.length === 0) {
         return null;
@@ -774,22 +785,24 @@ const PromotionHistory = ({ projectId, onRollback }) => {
             </div>
             <div className="promotion-history-list">
                 {promotions.map(p => {
-                    const canRollback = p.status === 'completed' && !!p.pre_promotion_snapshot_id;
+                    const scope = rollbackScope(p);
                     return (
                         <div key={p.id} className="promotion-history-item">
                             <div className="promotion-history-main">
                                 <span className={`promotion-status promotion-status-${p.status}`}>{p.status}</span>
                                 <span className="promotion-route">
-                                    {p.source_site?.name || `#${p.source_site_id}`} <ArrowRight size={12} /> {p.target_site?.name || `#${p.target_site_id}`}
+                                    {environmentName(p.source_site || { id: p.source_site_id })} <ArrowRight size={12} /> {environmentName(p.target_site || { id: p.target_site_id })}
                                 </span>
                                 <span className="promotion-type">{p.promotion_type}</span>
                                 {p.created_at && (
                                     <span className="promotion-date">{formatDateTime(p.created_at)}</span>
                                 )}
                             </div>
-                            {canRollback && (
+                            {scope && (
                                 <Button variant="outline" size="sm" onClick={() => onRollback(p)}>
-                                    <RotateCcw size={14} /> {t('wp.wordPressProject.rollback', 'Roll back')}
+                                    <RotateCcw size={14} /> {scope === 'code'
+                                        ? t('wp.wordPressProject.restoreFiles', 'Restore files')
+                                        : t('wp.wordPressProject.restoreDatabase', 'Restore database')}
                                 </Button>
                             )}
                         </div>

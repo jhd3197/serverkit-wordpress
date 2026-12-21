@@ -91,10 +91,9 @@ jobs:
           npm ci
           npm run build
 
-      - name: Run frontend tests (if any)
+      - name: Test the promotion review
         working-directory: frontend
-        run: |
-          if jq -e '.scripts.test' package.json >/dev/null; then npm test; else echo "no frontend tests — skipping"; fi
+        run: npm test
 
       - name: Sync frontend/package.json version
         run: |

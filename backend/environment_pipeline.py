@@ -871,8 +871,13 @@ def get_promotions(prod_id):
         PromotionJob.created_at.desc()
     ).offset(offset).limit(limit).all()
 
+    rows = []
+    for promotion in promotions:
+        row = promotion.to_dict()
+        row['rollback_scope'] = EnvironmentPipelineService.rollback_scope(promotion)
+        rows.append(row)
     return jsonify({
-        'promotions': [p.to_dict() for p in promotions],
+        'promotions': rows,
         'total': total,
         'limit': limit,
         'offset': offset
