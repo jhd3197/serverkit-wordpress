@@ -96,7 +96,12 @@ def create_site():
     data = request.get_json() or {}
     name = data.get('name')
     admin_email = data.get('adminEmail', '')
+    web_server = data.get('webServer', 'apache')
+    if web_server not in ('apache', 'openlitespeed'):
+        return jsonify({'error': 'Choose Apache or OpenLiteSpeed.'}), 400
     php_version = data.get('phpVersion') or None
+    if web_server == 'openlitespeed' and php_version not in (None, '8.3'):
+        return jsonify({'error': 'OpenLiteSpeed supports PHP 8.3 only.'}), 400
     enable_page_cache = bool(data.get('enablePageCache'))
     enable_object_cache = bool(data.get('enableObjectCache'))
     domain = (data.get('domain') or '').strip()
@@ -114,6 +119,7 @@ def create_site():
     result = WordPressService.create_site(
         name, admin_email, current_user_id,
         php_version=php_version,
+        web_server=web_server,
         enable_page_cache=enable_page_cache,
         enable_object_cache=enable_object_cache,
         domain=domain or None,
@@ -141,13 +147,16 @@ def import_site():
     if not old_url:
         return jsonify({'error': 'Original site URL (old_url) is required for search-replace'}), 400
     if 'sql' not in request.files:
-        return jsonify({'error': 'A .sql or .sql.gz database dump is required'}), 400
+        return jsonify({'error': 'A database dump is required'}), 400
     sql_file = request.files['sql']
     if not sql_file.filename:
         return jsonify({'error': 'No SQL file selected'}), 400
     fname = sql_file.filename.lower()
-    if not (fname.endswith('.sql') or fname.endswith('.sql.gz') or fname.endswith('.gz')):
-        return jsonify({'error': 'Dump must be a .sql or .sql.gz file'}), 400
+    if not fname.endswith(('.sql', '.gz', '.zip')):
+        return jsonify({'error': 'Select SQL, gzipped SQL, or a Plesk database ZIP.'}), 400
+    web_server = request.form.get('webServer', 'apache')
+    if web_server not in ('apache', 'openlitespeed'):
+        return jsonify({'error': 'Choose Apache or OpenLiteSpeed.'}), 400
 
     # Optional wp-content / full-site zip (plugins/themes/uploads).
     zip_file = request.files.get('wp_content')
@@ -159,7 +168,14 @@ def import_site():
     os.close(fd)
     zip_tmp = None
     try:
-        sql_file.save(tmp_path)
+        if fname.endswith('.zip'):
+            from .sql_upload import unpack_database
+            try:
+                unpack_database(sql_file.stream, tmp_path)
+            except ValueError as exc:
+                return jsonify({'error': str(exc)}), 400
+        else:
+            sql_file.save(tmp_path)
         if zip_file and zip_file.filename:
             zfd, zip_tmp = tempfile.mkstemp(suffix='.zip', prefix='wp_import_content_')
             os.close(zfd)
@@ -172,6 +188,7 @@ def import_site():
             sql_path=tmp_path,
             old_url=old_url,
             wp_content_zip_path=zip_tmp,
+            web_server=web_server,
         )
     finally:
         for p in (tmp_path, zip_tmp):
@@ -472,7 +489,8 @@ def get_php(app_id):
     if not ResourceGrantService.can_access_app(user, app):
         return jsonify({'error': 'Access denied'}), 403
     info = WordPressService.get_php_info(app.root_path)
-    info['available_versions'] = WordPressService.get_available_php_versions()
+    info['available_versions'] = (['8.3'] if info.get('web_server') == 'openlitespeed'
+                                  else WordPressService.get_available_php_versions())
     # The directives the limits panel may edit (#24 write side).
     info['editable_limits'] = list(WordPressService.get_php_limit_spec().keys())
     return jsonify({'php': info}), 200

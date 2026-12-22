@@ -1,0 +1,112 @@
+# Private extension recipe, installed via TemplateService like the Apache stack.
+id: wordpress-openlitespeed
+name: WordPress
+description: WordPress with OpenLiteSpeed and LSAPI PHP 8.3 behind ServerKit
+variables:
+  - {name: HTTP_PORT, type: port, default: "8300"}
+  - {name: DB_PASSWORD, type: password}
+  - {name: WP_DB_PASSWORD, type: password}
+endpoint: {service: wordpress, protocol: http, port_var: HTTP_PORT, path: /wp-login.php}
+compose:
+  services:
+    wordpress:
+      image: serverkit-wp-ols:${APP_NAME}
+      build: {context: ., dockerfile: Dockerfile.serverkit-ols}
+      container_name: ${APP_NAME}
+      restart: unless-stopped
+      environment:
+        WORDPRESS_DB_HOST: db
+        WORDPRESS_DB_USER: wordpress
+        WORDPRESS_DB_PASSWORD: ${WP_DB_PASSWORD}
+        WORDPRESS_DB_NAME: wordpress
+      volumes:
+        - wordpress_html:/var/www/html
+      ports:
+        - "127.0.0.1:${HTTP_PORT}:80"
+      depends_on:
+        db: {condition: service_healthy}
+        redis: {condition: service_started}
+    redis:
+      image: redis:7-alpine
+      container_name: ${APP_NAME}-redis
+      restart: unless-stopped
+    db:
+      image: mysql:8.4
+      container_name: ${APP_NAME}-db
+      restart: unless-stopped
+      environment:
+        MYSQL_ROOT_PASSWORD: ${DB_PASSWORD}
+        MYSQL_DATABASE: wordpress
+        MYSQL_USER: wordpress
+        MYSQL_PASSWORD: ${WP_DB_PASSWORD}
+      volumes:
+        - wordpress_db:/var/lib/mysql
+      healthcheck:
+        test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+        interval: 3s
+        timeout: 3s
+        retries: 40
+  volumes:
+    wordpress_html:
+    wordpress_db:
+
+files:
+  - path: Dockerfile.serverkit-ols
+    content: |
+      FROM wordpress:${VERSION} AS core
+      FROM litespeedtech/openlitespeed:1.9.6-lsphp83@sha256:e5c2a4a49e837bc4a3804bff7426758f7395d801901f2215dc0177a7b3f45182
+      WORKDIR /var/www/html
+      COPY --from=core /usr/src/wordpress/ /usr/src/wordpress/
+      COPY --from=core /usr/local/bin/docker-entrypoint.sh /usr/local/bin/docker-ensure-installed.sh
+      COPY wordpress.conf /usr/local/lsws/conf/vhosts/wordpress/vhconf.conf
+      COPY wordpress-listener.conf /tmp/wordpress-listener.conf
+      RUN sed -i -e '/^virtualHost Example/,$d' \
+                 -e '/^extProcessor lsphp{/a\    env WORDPRESS_DB_HOST=db\n    env WORDPRESS_DB_USER=wordpress\n    env WORDPRESS_DB_NAME=wordpress\n    env WORDPRESS_DB_PASSWORD_FILE=/run/wordpress-db-password' \
+                 -e 's/^disableWebAdmin .*/disableWebAdmin 1/' \
+                 /usr/local/lsws/conf/httpd_config.conf \
+       && cat /tmp/wordpress-listener.conf >> /usr/local/lsws/conf/httpd_config.conf \
+       && printf 'session.upload_progress.enabled=0\n' > /usr/local/lsws/lsphp83/etc/php/8.3/mods-available/zz-serverkit-security.ini \
+       && php -r 'exit(PHP_MINOR_VERSION === 3 && PHP_MAJOR_VERSION === 8 && version_compare(PHP_VERSION, "${MINIMUM_PHP}", ">=") && !ini_get("session.upload_progress.enabled") && extension_loaded("mysqli") && extension_loaded("pdo_mysql") && extension_loaded("redis") && extension_loaded("soap") ? 0 : 1);' \
+       && wp --allow-root --version \
+       && /usr/local/lsws/bin/openlitespeed -t
+      ENTRYPOINT ["/usr/local/bin/docker-ensure-installed.sh"]
+      CMD ["sh", "-ec", "umask 077; printf '%s' \"$WORDPRESS_DB_PASSWORD\" > /run/wordpress-db-password; chown www-data /run/wordpress-db-password; umask 022; exec /entrypoint.sh"]
+  - path: .dockerignore
+    content: |
+      *
+      !wordpress.conf
+      !wordpress-listener.conf
+  - path: wordpress-listener.conf
+    content: |
+      virtualHost wordpress {
+        vhRoot /var/www/html/
+        setUIDMode 2
+        enableScript 1
+        restrained 1
+        configFile conf/vhosts/wordpress/vhconf.conf
+      }
+      listener HTTP {
+        address *:80
+        secure 0
+        map wordpress *
+      }
+      module cache {
+        ls_enabled 1
+        enableCache 0
+        enablePrivateCache 0
+      }
+  - path: wordpress.conf
+    content: |
+      docRoot /var/www/html/
+      index {
+        useServer 0
+        indexFiles index.php
+        autoIndex 0
+      }
+      rewrite {
+        enable 1
+        autoLoadHtaccess 1
+      }
+      phpIniOverride {
+        php_admin_flag session.upload_progress.enabled Off
+      }

@@ -150,3 +150,56 @@ def test_import_wp_content_zip_no_wp_content_found(tmp_path):
     # No subprocess mock needed: resolution fails before any docker call.
     res = WordPressService._import_wp_content_zip(str(z), 'site')
     assert res['success'] is False and 'No wp-content' in res['error']
+
+
+# ---- Plesk database export --------------------------------------------------
+
+def test_plesk_sql_archive_is_separate_from_content(client, auth_headers, monkeypatch, tmp_path):
+    import io
+    from pathlib import Path
+    service = wordpress_bridge.get('wordpress_service', 'WordPressService')
+    captured = {}
+
+    def capture(**kwargs):
+        captured.update(kwargs)
+        assert Path(kwargs['sql_path']).read_bytes() == b'SELECT 1;'
+        assert zipfile.is_zipfile(kwargs['wp_content_zip_path'])
+        return {'success': True}
+
+    monkeypatch.setattr(service, 'import_site', staticmethod(capture))
+    _make_zip(tmp_path / 'sql.zip', {'example.sql': 'SELECT 1;'})
+    _make_zip(tmp_path / 'site.zip', {'httpdocs/wp-content/uploads/test.txt': 'image'})
+    response = client.post('/api/v1/wordpress/sites/import', headers=auth_headers, data={
+        'name': 'example', 'oldUrl': 'https://example.test', 'webServer': 'openlitespeed',
+        'sql': (io.BytesIO((tmp_path / 'sql.zip').read_bytes()), 'database.zip'),
+        'wp_content': (io.BytesIO((tmp_path / 'site.zip').read_bytes()), 'files.zip'),
+    })
+    assert response.status_code == 201, response.get_json()
+    assert captured['web_server'] == 'openlitespeed'
+    assert not Path(captured['sql_path']).exists()
+    assert not Path(captured['wp_content_zip_path']).exists()
+
+
+@_pytest.mark.parametrize('entries', [
+    None, {}, {'empty.sql': ''}, {'first.sql': 'a', 'other.sql': 'b'}, {'index.php': 'site'},
+])
+def test_unusable_database_zip_stops_before_provisioning(
+        client, auth_headers, monkeypatch, tmp_path, entries):
+    import io
+    service = wordpress_bridge.get('wordpress_service', 'WordPressService')
+
+    def unexpected(**kwargs):
+        _pytest.fail('Site created before checking the database ZIP')
+
+    monkeypatch.setattr(service, 'import_site', staticmethod(unexpected))
+    path = tmp_path / 'export.zip'
+    if entries is None:
+        path.write_bytes(b'unreadable')
+    else:
+        _make_zip(path, entries)
+    response = client.post('/api/v1/wordpress/sites/import', headers=auth_headers, data={
+        'name': 'example', 'oldUrl': 'https://example.test',
+        'sql': (io.BytesIO(path.read_bytes()), 'export.zip'),
+    })
+    assert response.status_code == 400
+    assert response.get_json()['error']

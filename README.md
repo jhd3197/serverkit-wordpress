@@ -1,5 +1,28 @@
 # ServerKit WordPress
 
+## Choose a web server for a new site
+
+**WordPress → New site** and **Import SQL dump** default to Apache. Choose
+**OpenLiteSpeed** to run a separate container with LSAPI PHP 8.3. Existing
+sites keep their runtime. Nginx still handles the public domain and HTTPS.
+The first build downloads the WordPress and OpenLiteSpeed images. If you
+enable page caching on this runtime, ServerKit uses LiteSpeed Cache. Leave
+Nginx page caching off for this site. Review custom Apache directives and
+verify permalinks, logins and checkout on the new site before changing DNS.
+
+## Bring a WordPress site from Plesk
+
+Export the MySQL database and download the site files separately. In
+**Import SQL dump**, enter the original URL and choose the database ZIP
+containing one nonempty .sql file (up to 2 GiB uncompressed). Plain SQL and
+gzipped SQL still work. Supply a second ZIP with wp-content or a site folder
+containing it. The importer copies plugins, themes and uploads into a new
+WordPress stack. Review configuration and any custom root files separately.
+
+For a full Linux subscription backup, use **Services → Import a site** on
+ServerKit 1.13.0 or newer. That path stages one PHP application and selected
+databases. It does not create a managed WordPress stack.
+
 ## Optional administrator two-factor enrollment
 
 In a managed site's **Plugins** tab, a panel administrator can choose

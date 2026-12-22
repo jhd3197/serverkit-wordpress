@@ -55,3 +55,24 @@ def test_no_label_falls_back_to_the_name_slug(client, auth_headers, captured):
     })
     assert r.status_code == 201
     assert captured[0]['subdomain'] is None
+    assert captured[0]['web_server'] == 'apache'
+
+
+def test_ols_is_opt_in(client, auth_headers, captured):
+    res = client.post('/api/v1/wordpress/sites', headers=auth_headers, json={
+        'name': 'Lab', 'webServer': 'openlitespeed', 'phpVersion': '8.3',
+    })
+    assert res.status_code == 201
+    assert captured[0]['web_server'] == 'openlitespeed'
+
+
+@pytest.mark.parametrize('options', [
+    {'webServer': 'other'},
+    {'webServer': 'openlitespeed', 'phpVersion': '8.2'},
+])
+def test_unsupported_runtime_rejected_before_startup(client, auth_headers, captured, options):
+    res = client.post('/api/v1/wordpress/sites', headers=auth_headers, json={
+        'name': 'Lab', **options,
+    })
+    assert res.status_code == 400
+    assert not captured

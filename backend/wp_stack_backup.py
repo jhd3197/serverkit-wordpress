@@ -28,7 +28,7 @@ DOCROOT = '/var/www/html'
 DUMP_TIMEOUT = 1800
 
 _DB_IMAGE = re.compile(r'(^|/)(mysql|mariadb|percona)(:|$)', re.I)
-_WP_IMAGE = re.compile(r'(^|/)(wordpress|serverkit-wp-runtime)(:|$)', re.I)
+_WP_IMAGE = re.compile(r'(^|/)(wordpress|serverkit-wp-runtime|serverkit-wp-ols)(:|$)', re.I)
 
 # Credentials come from the db container's environment. Root first; fall back
 # to the application user, which owns the WordPress database.
