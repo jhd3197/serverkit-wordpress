@@ -12,7 +12,7 @@ from pathlib import Path
 from app import paths
 from app.utils.system import run_privileged, privileged_cmd
 
-from . import wp_stack_backup
+from . import php_runtime, wp_stack_backup
 
 
 class WordPressService:
@@ -147,7 +147,12 @@ define('WP_AUTO_UPDATE_CORE', 'minor');
                     return {'success': False, 'error': f'Failed to install WP-CLI in container: {install.stderr}'}
 
             # Run wp-cli inside the WordPress container
-            cmd = ['docker', 'exec', container_name, 'wp', '--allow-root'] + command
+            if php_runtime.is_ols(path):
+                # LSAPI and WP-CLI share the same document-root owner.
+                cmd = ['docker', 'exec', '-u', 'www-data', '-e', 'WP_CLI_CACHE_DIR=/tmp/wp-cli-cache',
+                       container_name, 'wp'] + command
+            else:
+                cmd = ['docker', 'exec', container_name, 'wp', '--allow-root'] + command
             result = subprocess.run(
                 cmd,
                 capture_output=True,
@@ -259,6 +264,7 @@ define('WP_AUTO_UPDATE_CORE', 'minor');
                     parsed[k.strip()] = v.strip()
         info['limits'] = parsed
         info['source'] = 'container'
+        info['web_server'] = 'openlitespeed' if php_runtime.is_ols(path) else 'apache'
         return info
 
     @classmethod
@@ -365,7 +371,8 @@ define('WP_AUTO_UPDATE_CORE', 'minor');
             wp = (compose.get('services') or {}).get('wordpress')
             if not isinstance(wp, dict):
                 return {'success': False, 'error': 'wordpress service not found in compose file'}
-            mount = f'./{cls.PHP_CONF_DIR}/{cls.PHP_CONF_FILE}:{cls.PHP_CONF_CONTAINER}:ro'
+            target = php_runtime.OLS_INI if php_runtime.is_ols(path) else cls.PHP_CONF_CONTAINER
+            mount = f'./{cls.PHP_CONF_DIR}/{cls.PHP_CONF_FILE}:{target}:ro'
             vols = wp.get('volumes') or []
             mount_added = mount not in vols
             if mount_added:
@@ -1243,11 +1250,12 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
     @classmethod
     def get_page_cache_status(cls, path: str) -> Dict:
         """Report whether the full-page cache plugin is installed/active."""
-        res = cls.wp_cli(path, ['plugin', 'get', cls.PAGE_CACHE_PLUGIN, '--field=status'])
+        plugin = 'litespeed-cache' if php_runtime.is_ols(path) else cls.PAGE_CACHE_PLUGIN
+        res = cls.wp_cli(path, ['plugin', 'get', plugin, '--field=status'])
         status = (res.get('output') or '').strip() if res.get('success') else ''
         return {
             'success': True,
-            'plugin': cls.PAGE_CACHE_PLUGIN,
+            'plugin': plugin,
             'installed': res.get('success', False),
             'active': status == 'active',
             'status': status,
@@ -1256,6 +1264,19 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
     @classmethod
     def enable_page_cache(cls, path: str) -> Dict:
         """Install + activate a full-page disk cache plugin with WP-aware skip rules."""
+        if php_runtime.is_ols(path):
+            if cls.wp_cli(path, ['plugin', 'is-active', cls.PAGE_CACHE_PLUGIN]).get('success'):
+                return {'success': False, 'error': 'Disable Cache Enabler before enabling LiteSpeed Cache.'}
+            plugin = 'litespeed-cache'
+            if cls.get_page_cache_status(path)['installed']:
+                action = cls.activate_plugin(path, plugin)
+            else:
+                action = cls.install_plugin(path, plugin, activate=True)
+            if not action.get('success'):
+                return action
+            if not php_runtime.reload_ols(path).get('success'):
+                return {'success': False, 'error': 'LiteSpeed Cache activated. Reload OpenLiteSpeed to apply the rules.'}
+            return {'success': True, 'message': 'LiteSpeed Cache enabled', 'plugin': plugin}
         inst = cls.install_plugin(path, cls.PAGE_CACHE_PLUGIN, activate=True)
         if not inst.get('success'):
             return {'success': False, 'error': 'Failed to install page-cache plugin: ' + (inst.get('error') or '')}
@@ -1273,7 +1294,10 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
     def disable_page_cache(cls, path: str) -> Dict:
         """Purge then deactivate the page-cache plugin."""
         cls.purge_page_cache(path)
-        res = cls.deactivate_plugin(path, cls.PAGE_CACHE_PLUGIN)
+        ols = php_runtime.is_ols(path)
+        res = cls.deactivate_plugin(path, 'litespeed-cache' if ols else cls.PAGE_CACHE_PLUGIN)
+        if ols and res.get('success') and not php_runtime.reload_ols(path).get('success'):
+            return {'success': False, 'error': 'Reload OpenLiteSpeed to finish disabling LiteSpeed Cache.'}
         if res.get('success'):
             return {'success': True, 'message': 'Page cache disabled'}
         return {'success': False, 'error': res.get('error') or 'Failed to disable page cache'}
@@ -1282,6 +1306,8 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
     def purge_page_cache(cls, path: str) -> bool:
         """Best-effort full-page cache purge. Never raises."""
         try:
+            if php_runtime.is_ols(path):
+                return bool(cls.wp_cli(path, ['litespeed-purge', 'all']).get('success'))
             res = cls.wp_cli(path, ['cache-enabler', 'clear'])
             if res.get('success'):
                 return True
@@ -1936,7 +1962,8 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
 
     @classmethod
     def import_site(cls, name: str, admin_email: str, user_id: int, sql_path: str,
-                    old_url: str, wp_content_zip_path: str = None) -> Dict:
+                    old_url: str, wp_content_zip_path: str = None,
+                    web_server: str = 'apache') -> Dict:
         """Import an existing WordPress site from a SQL dump into a fresh Docker stack.
 
         Stands up a normal blank stack via create_site (reusing the full Docker
@@ -1949,7 +1976,7 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
         from app.services.db_sync_service import DatabaseSyncService
 
         # 1) Stand up a fresh stack (reuses all Docker provisioning + rows).
-        result = cls.create_site(name, admin_email, user_id)
+        result = cls.create_site(name, admin_email, user_id, web_server=web_server)
         if not result.get('success'):
             return result
         http_port = result.get('http_port')
@@ -1995,6 +2022,8 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
 
             cls.wp_cli(root_path, ['cache', 'flush'])
             cls.wp_cli(root_path, ['rewrite', 'flush'])
+            if web_server == 'openlitespeed' and not php_runtime.reload_ols(root_path).get('success'):
+                warnings.append('Reload OpenLiteSpeed to apply the imported permalink rules.')
 
             # 4) The imported DB carries the source's users, so the create-time
             #    admin no longer matches; clear it and re-detect multisite.
@@ -2026,7 +2055,8 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
     def create_site(cls, name: str, admin_email: str, user_id: int, admin_user: str = 'admin',
                     php_version: str = None, enable_page_cache: bool = False,
                     enable_object_cache: bool = False, domain: str = None,
-                    base_domain: str = None, subdomain: str = None) -> Dict:
+                    base_domain: str = None, subdomain: str = None,
+                    web_server: str = 'apache') -> Dict:
         """Create a new WordPress site via Docker.
 
         One-click orchestration: provision the Docker stack on a chosen PHP version,
@@ -2053,15 +2083,32 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
         php_version = php_version or '8.3'
         if not isinstance(php_version, str) or php_version not in cls.get_available_php_versions():
             return {'success': False, 'error': 'Choose PHP 8.2 or 8.3'}
-        user_variables = {'VERSION': f'{cls.WP_CORE}-php{php_version}-apache'}
+        if web_server not in ('apache', 'openlitespeed'):
+            return {'success': False, 'error': 'Choose Apache or OpenLiteSpeed.'}
+        ols = web_server == 'openlitespeed'
+        if ols:
+            # WP-CLI needs an address even when the import immediately replaces
+            # this temporary admin account with users from the database dump.
+            from app.models import User
+            if not admin_email:
+                owner = db.session.get(User, user_id)
+                admin_email = owner.email if owner else None
+            if not isinstance(admin_email, str) or '@' not in admin_email:
+                return {'success': False, 'error': 'Enter a valid WordPress admin email.'}
+            admin_email = admin_email.strip()
+        if ols and php_version != '8.3':
+            return {'success': False, 'error': 'OpenLiteSpeed supports PHP 8.3 only.'}
 
         try:
-            result = TemplateService.install_template(
-                template_id='wordpress',
-                app_name=safe_name,
-                user_variables=user_variables,
-                user_id=user_id
-            )
+            if ols:
+                result = php_runtime.install_ols(safe_name, user_id)
+            else:
+                result = TemplateService.install_template(
+                    template_id='wordpress',
+                    app_name=safe_name,
+                    user_variables={'VERSION': f'{cls.WP_CORE}-php{php_version}-apache'},
+                    user_id=user_id,
+                )
 
             if not result.get('success'):
                 return result
@@ -2109,10 +2156,18 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
                 if install_res.get('success'):
                     # Registry templates may predate the bundled security defaults.
                     # Verify/repair their runtime before finalizing a new public site.
-                    runtime = cls.set_php_version(app.root_path, php_version)
-                    if not runtime.get('success'):
-                        return {'success': False, 'error': 'Site provisioned, but PHP runtime repair failed: '
-                                + runtime.get('error', 'unknown error'), 'application_id': app.id}
+                    if ols:
+                        # The bundled image was built with this PHP floor. Verify
+                        # it live without rebuilding or switching to Apache.
+                        try:
+                            php_runtime.verify_runtime(cls, app.root_path, php_version)
+                        except RuntimeError as exc:
+                            return {'success': False, 'error': str(exc), 'application_id': app.id}
+                    else:
+                        runtime = cls.set_php_version(app.root_path, php_version)
+                        if not runtime.get('success'):
+                            return {'success': False, 'error': 'Site provisioned, but PHP runtime repair failed: '
+                                    + runtime.get('error', 'unknown error'), 'application_id': app.id}
                     harden_actions = cls._harden_docker_site(app.root_path)
                     # Optional caches (best-effort; never fail the create). These are
                     # wp_cli calls inside the now-running container, so they must run
@@ -2145,6 +2200,10 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
                     'WordPress container was not ready in time; the install was not '
                     'finalized. Complete setup via the WordPress wizard.'
                 )
+
+            if ols and not admin_password:
+                return {'success': False, 'application_id': app.id,
+                        'error': 'OpenLiteSpeed setup incomplete. Check the stack before publishing.'}
 
             # Detect multisite from the freshly installed site (cheap one-shot;
             # only meaningful if the automated install finalized).
@@ -2211,6 +2270,7 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
             result = {
                 'success': True,
                 'message': 'WordPress site created successfully',
+                'web_server': web_server,
                 'site': wp_site.to_dict(),
                 'http_port': http_port,
                 'url': site_url,
@@ -2338,7 +2398,10 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
 
         # 1) Stand up a NEW independent stack (fresh install + an admin we will replace).
         admin_email = source.admin_email or ''
-        create_res = cls.create_site(new_name, admin_email, user_id)
+        create_res = cls.create_site(
+            new_name, admin_email, user_id,
+            web_server='openlitespeed' if php_runtime.is_ols(source_root) else 'apache',
+        )
         if not create_res.get('success'):
             return create_res
         new_site = WordPressSite.query.get(create_res['site']['id'])

@@ -81,7 +81,7 @@ jobs:
       - name: Test the panel backup and rollback behavior
         working-directory: panel/backend
         run: python -m pytest tests/test_promotion_safety.py -q
-      - name: Test promotions and Two Factor with panel and PHP fixtures
+      - name: Test imports, web servers, PHP, promotions and Two Factor
         working-directory: panel/backend
         env:
           PYTHONPATH: ${{ github.workspace }}/panel/backend/tests
@@ -90,4 +90,8 @@ jobs:
           php --version
           python -m pytest -p conftest --rootdir="$SERVERKIT_WORDPRESS_DIR" -q \
             "$SERVERKIT_WORDPRESS_DIR/tests/test_wp_promote_deploy_job.py" \
-            "$SERVERKIT_WORDPRESS_DIR/tests/test_wp_two_factor.py"
+            "$SERVERKIT_WORDPRESS_DIR/tests/test_wp_two_factor.py" \
+            "$SERVERKIT_WORDPRESS_DIR/tests/test_wp_import_zip.py" \
+            "$SERVERKIT_WORDPRESS_DIR/tests/test_wp_create_subdomain.py" \
+            "$SERVERKIT_WORDPRESS_DIR/tests/test_php_runtime.py" \
+            "$SERVERKIT_WORDPRESS_DIR/tests/test_wp_openlitespeed.py"

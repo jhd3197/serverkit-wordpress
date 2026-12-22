@@ -95,6 +95,8 @@ const PhpTab = ({ siteId }) => {
                     <div className="app-panel-header">PHP</div>
                     <div className="app-panel-body">
                         <InfoList>
+                            {php?.web_server && <InfoItem label={t('wp.wordPress.webServer', 'Web server')}
+                                value={php.web_server === 'openlitespeed' ? 'OpenLiteSpeed' : 'Apache'} />}
                             <InfoItem label={t('wp.phpTab.phpVersion', 'PHP version')} value={current} />
                             <InfoItem label={t('wp.phpTab.memoryLimit', 'Memory limit')} value={limits.memory_limit || '-'} />
                             <InfoItem label={t('wp.phpTab.uploadMaxFilesize', 'Upload max filesize')} value={limits.upload_max_filesize || '-'} />
@@ -109,7 +111,9 @@ const PhpTab = ({ siteId }) => {
                     <div className="app-panel">
                         <div className="app-panel-header">{t('wp.phpTab.changePhpVersion', 'Change PHP version')}</div>
                         <div className="app-panel-body">
-                            <p className="hint">{t('wp.phpTab.switchingRebuildsTheContainerFromThe', 'Switching rebuilds the container from the official wordpress php-apache image. The database and uploaded files are preserved.')}</p>
+                            <p className="hint">{php?.web_server === 'openlitespeed'
+                                ? t('wp.phpTab.olsUpdate', 'Rebuilds OpenLiteSpeed with PHP 8.3 and keeps your database and uploaded files.')
+                                : t('wp.phpTab.switchingRebuildsTheContainerFromThe', 'Switching rebuilds the container from the official wordpress php-apache image. The database and uploaded files are preserved.')}</p>
                             <div className="app-detail-actions">
                                 {versions.map(v => (
                                     <Button key={v} variant="outline" size="sm" disabled={switching || saving} onClick={() => handleSwitch(v)}>

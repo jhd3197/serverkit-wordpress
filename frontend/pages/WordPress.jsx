@@ -34,6 +34,28 @@ const WP_VIEWS = [
 // Radix Select cannot hold an empty value; '' means "template default".
 const PHP_DEFAULT = '__default';
 
+function WebServerField({ value, onChange, disabled }) {
+    const { t } = useTranslation();
+    const label = t('wp.wordPress.webServer', 'Web server');
+    return (
+        <div className="sk-formdrawer__field">
+            <Label>{label}</Label>
+            <Select value={value} onValueChange={onChange} disabled={disabled}>
+                <SelectTrigger aria-label={label}><SelectValue /></SelectTrigger>
+                <SelectContent>
+                    <SelectItem value="apache">Apache</SelectItem>
+                    <SelectItem value="openlitespeed">OpenLiteSpeed · PHP 8.3</SelectItem>
+                </SelectContent>
+            </Select>
+            {value === 'openlitespeed' && (
+                <span className="sk-formdrawer__hint">
+                    {t('wp.wordPress.olsHint', 'Runs inside this site only. Nginx still handles domains and HTTPS.')}
+                </span>
+            )}
+        </div>
+    );
+}
+
 function WordPress() {
     const { t } = useTranslation();
     const [sites, setSites] = useState([]);
@@ -42,7 +64,7 @@ function WordPress() {
     const [showCreateModal, setShowCreateModal] = useState(false);
     const [createLoading, setCreateLoading] = useState(false);
     const [createForm, setCreateForm] = useState({
-        name: '', domain: '', adminEmail: '', phpVersion: '', enablePageCache: false, enableObjectCache: false,
+        name: '', domain: '', adminEmail: '', webServer: 'apache', phpVersion: '', enablePageCache: false, enableObjectCache: false,
         baseDomain: '', subdomain: '',
     });
     // Base domains a new site can be published under (<slug>.<base>), loaded when
@@ -61,7 +83,7 @@ function WordPress() {
     const [createdSite, setCreatedSite] = useState(null);
     const [showImportModal, setShowImportModal] = useState(false);
     const [importLoading, setImportLoading] = useState(false);
-    const [importForm, setImportForm] = useState({ name: '', adminEmail: '', oldUrl: '' });
+    const [importForm, setImportForm] = useState({ name: '', adminEmail: '', oldUrl: '', webServer: 'apache' });
     const [importFile, setImportFile] = useState(null);
     const [wpContentFile, setWpContentFile] = useState(null);
     const [selectedIds, setSelectedIds] = useState(new Set());
@@ -155,7 +177,7 @@ function WordPress() {
                 toast.success(t('wp.wordPress.wordpressSiteCreatedSuccessfully', 'WordPress site created'));
                 emitWalkthroughSignal('wordpress.site-created', { siteId: result.site?.id || result.site_id });
                 setShowCreateModal(false);
-                setCreateForm({ name: '', domain: '', adminEmail: '', phpVersion: '', enablePageCache: false, enableObjectCache: false, baseDomain: '' });
+                setCreateForm({ name: '', domain: '', adminEmail: '', webServer: 'apache', phpVersion: '', enablePageCache: false, enableObjectCache: false, baseDomain: '' });
                 setLabelSeed('');
                 setDomainInfo(null);
                 await loadSites();
@@ -193,13 +215,14 @@ function WordPress() {
     const handleImport = async () => {
         if (!importForm.name) { toast.error(t('wp.wordPress.siteNameIsRequired2', 'Site name is required')); return; }
         if (!importForm.oldUrl) { toast.error(t('wp.wordPress.originalSiteUrlIsRequired', 'Original site URL is required')); return; }
-        if (!importFile) { toast.error(t('wp.wordPress.aSqlOrSqlGzDump', 'A .sql or .sql.gz dump is required')); return; }
+        if (!importFile) { toast.error(t('wp.wordPress.databaseRequired', 'Select a database dump')); return; }
         setImportLoading(true);
         try {
             const result = await wordpressApi.importSite({
                 name: importForm.name,
                 adminEmail: importForm.adminEmail,
                 oldUrl: importForm.oldUrl,
+                webServer: importForm.webServer,
                 sqlFile: importFile,
                 wpContentFile: wpContentFile,
             });
@@ -208,7 +231,7 @@ function WordPress() {
                 if (result.wp_content_imported) toast.success(t('wp.wordPress.wpContentPluginsThemesUploadsImported', 'wp-content (plugins/themes/uploads) imported'));
                 if (result.warning) toast.info(result.warning, { duration: 8000 });
                 setShowImportModal(false);
-                setImportForm({ name: '', adminEmail: '', oldUrl: '' });
+                setImportForm({ name: '', adminEmail: '', oldUrl: '', webServer: 'apache' });
                 setImportFile(null);
                 setWpContentFile(null);
                 await loadSites();
@@ -453,7 +476,7 @@ function WordPress() {
                                     <strong>{t('wp.wordPress.importsADatabaseDumpIntoA', 'Imports a database dump into a new stack:')}</strong>
                                     <ul>
                                         <li>{t('wp.wordPress.provisionsAFreshWordpressMysqlContainer', 'Provisions a fresh WordPress + MySQL container')}</li>
-                                        <li>{t('wp.wordPress.loadsYourSqlSqlGzDump', 'Loads your .sql / .sql.gz dump')}</li>
+                                        <li>{t('wp.wordPress.sqlOrPlesk', 'Loads SQL, gzipped SQL, or a Plesk database ZIP')}</li>
                                         <li>{t('wp.wordPress.rewritesTheSiteUrlToThis', 'Rewrites the site URL to this server')}</li>
                                     </ul>
                                 </div>
@@ -483,6 +506,12 @@ function WordPress() {
                                 <span className="form-hint">{t('wp.wordPress.theLiveUrlInYourDump', 'The live URL in your dump; we rewrite it to the localhost address on this server.')}</span>
                             </div>
 
+                            <WebServerField
+                                value={importForm.webServer}
+                                onChange={webServer => setImportForm({ ...importForm, webServer })}
+                                disabled={importLoading}
+                            />
+
                             <div className="form-group">
                                 <Label>{t('wp.wordPress.adminEmail', 'Admin email')}</Label>
                                 <Input
@@ -498,11 +527,11 @@ function WordPress() {
                                 <Label>{t('wp.wordPress.databaseDump', 'Database dump')} <span className="required">*</span></Label>
                                 <input
                                     type="file"
-                                    accept=".sql,.gz,.sql.gz"
+                                    accept=".sql,.gz,.sql.gz,.zip"
                                     disabled={importLoading}
                                     onChange={e => setImportFile(e.target.files?.[0] || null)}
                                 />
-                                <span className="form-hint">{t('wp.wordPress.exportViaPhpmyadminOrTheWp', 'Export via phpMyAdmin or the wp db export command. .sql.gz is supported and recommended (100 MB upload limit).')}</span>
+                                <span className="form-hint">{t('wp.wordPress.pleskInstructions', 'Upload .sql, .sql.gz or a Plesk database ZIP containing one .sql file. Add site files separately below.')}</span>
                             </div>
 
                             <div className="form-group">
@@ -599,7 +628,13 @@ function WordPress() {
                                 />
                             </div>
 
-                            <div className="sk-formdrawer__field">
+                            <WebServerField
+                                value={createForm.webServer}
+                                onChange={webServer => setCreateForm({ ...createForm, webServer, phpVersion: '' })}
+                                disabled={createLoading}
+                            />
+
+                            {createForm.webServer === 'apache' && <div className="sk-formdrawer__field">
                                 <Label>{t('wp.wordPress.phpVersion', 'PHP version')}</Label>
                                 <Select
                                     value={createForm.phpVersion || PHP_DEFAULT}
@@ -614,7 +649,7 @@ function WordPress() {
                                     </SelectContent>
                                 </Select>
                                 <span className="sk-formdrawer__hint">{t('wp.wordPress.bakedIntoTheContainerImageAt', 'Baked into the container image at creation. Changeable later from the PHP tab.')}</span>
-                            </div>
+                            </div>}
 
                             <div className="sk-formdrawer__field">
                                 <label className="checkbox-label">
@@ -626,7 +661,9 @@ function WordPress() {
                                     />
                                     {t('wp.wordPress.enableFullPageCache', 'Enable full-page cache')}
                                 </label>
-                                <span className="sk-formdrawer__hint">{t('wp.wordPress.diskPageCacheWithWordpressAware', 'Disk page cache with WordPress-aware skip rules (admin, login, cart, checkout).')}</span>
+                                <span className="sk-formdrawer__hint">{createForm.webServer === 'openlitespeed'
+                                    ? t('wp.wordPress.olsPageCache', 'Installs LiteSpeed Cache for this site.')
+                                    : t('wp.wordPress.diskPageCacheWithWordpressAware', 'Disk page cache with WordPress-aware skip rules (admin, login, cart, checkout).')}</span>
                             </div>
 
                             <div className="sk-formdrawer__field">
