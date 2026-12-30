@@ -12,7 +12,7 @@ from pathlib import Path
 from app import paths
 from app.utils.system import run_privileged, privileged_cmd
 
-from . import wp_stack_backup
+from . import guards, wp_stack_backup
 
 
 class WordPressService:
@@ -1154,6 +1154,12 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
             return f'could not update domain rows: {e}'
 
     @classmethod
+    def _custom_host(cls, domain, app=None) -> str:
+        """The bare, free host in a typed domain or URL; ``ValueError`` if none."""
+        return guards.free_hostname(
+            cls._host_of(cls._normalize_url(domain) or '') or domain, app)
+
+    @classmethod
     def attach_custom_domain(cls, app, domain: str, migrate: bool = True,
                              issue_ssl: bool = False, email: str = None) -> Dict:
         """Point a user-owned domain at a site, end to end.
@@ -1173,9 +1179,10 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
             return {'success': False, 'error': 'Site has no application/root path'}
 
         # Accept a bare host or a full URL; reduce to the host.
-        host = cls._host_of(cls._normalize_url(domain) or '') or (domain or '').strip().lower().rstrip('/')
-        if not host or '.' not in host:
-            return {'success': False, 'error': 'A valid custom domain (e.g. example.com) is required'}
+        try:
+            host = cls._custom_host(domain, app)
+        except ValueError as e:
+            return {'success': False, 'error': str(e)}
 
         # 1) DNS: auto-create the A record, or report what to add manually.
         dns = DNSProviderService.ensure_a_record(host, SiteDomainService.server_ip())
@@ -2047,6 +2054,16 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
         php_version = php_version or '8.3'
         if not isinstance(php_version, str) or php_version not in cls.get_available_php_versions():
             return {'success': False, 'error': 'Choose PHP 8.2 or 8.3'}
+
+        # Refuse a name that already serves something before building a stack.
+        site_host = SiteDomainService.subdomain_for(subdomain or safe_name, base=base_domain)
+        try:
+            if site_host:
+                guards.free_hostname(site_host)
+            if domain:
+                cls._custom_host(domain)
+        except ValueError as e:
+            return {'success': False, 'error': str(e)}
         user_variables = {'VERSION': f'{cls.WP_CORE}-php{php_version}-apache'}
 
         try:
@@ -2078,7 +2095,6 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
             # canonical home/siteurl, so this is what makes the site usable as an
             # actual website. Falls back to localhost when no base domain is set
             # (e.g. an unconfigured production install).
-            site_host = SiteDomainService.subdomain_for(subdomain or safe_name, base=base_domain)
             if site_host:
                 base_used = SiteDomainService.covering_base(site_host)
                 site_url = SiteDomainService.site_url(

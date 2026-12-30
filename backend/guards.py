@@ -1,6 +1,20 @@
 """Checks on what a caller may create, name or claim, shared by the routes."""
+import re
+
+from sqlalchemy import func
+
+from app.models.application_preview import ApplicationPreview
+from app.models.domain import Domain
+from app.models.exposed_service import ExposedService
 from app.services.docker_service import DockerService
+from app.services.environment_domain_service import EnvironmentDomainService
+from app.services.nginx_service import NginxService
+from app.services.site_domain_service import SiteDomainService
 from app.services.workspace_service import WorkspaceService
+from app.utils.domain import is_ip_address
+
+_HOSTNAME_RE = re.compile(
+    r'(?=.{1,253}\Z)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+')
 
 
 def creation_error(user, workspace=None):
@@ -43,12 +57,47 @@ def resource_limits(limits):
     return {name: value for name, value in checked.items() if value is not None}
 
 
-def environment_config(config):
-    """``config`` for a new environment with every value checked.
+def free_hostname(host, app=None):
+    """``host`` as nginx should get it, once nothing else here answers for it.
+
+    nginx takes the text as it comes, so more than a hostname would be extra
+    config. And of two vhosts with one name only the first is served, so a
+    second one for the panel or another tenant's site can take its visitors,
+    sign-ins included. ``app`` is the service that may already have the name.
+    Raises ``ValueError`` when the name is unusable or in use.
+    """
+    host = str(host or '').strip().lower().rstrip('.')
+    if not _HOSTNAME_RE.fullmatch(host) or is_ip_address(host):
+        raise ValueError('Enter a valid domain, such as example.com')
+    domains = Domain.query_active().filter(func.lower(Domain.name) == host)
+    previews = ApplicationPreview.query.filter(
+        func.lower(ApplicationPreview.domain) == host,
+        ApplicationPreview.status != ApplicationPreview.STATUS_DESTROYED)
+    if app is not None:
+        domains = domains.filter(Domain.application_id != app.id)
+        previews = previews.filter(ApplicationPreview.application_id != app.id)
+    tunnels = ExposedService.query.filter(func.lower(ExposedService.hostname) == host)
+    # Environments have no Domain row; only their vhost says which name they use.
+    vhosts = (site for site in NginxService.list_sites() if app is None or site['name'] != app.name)
+    if (host == SiteDomainService.panel_host()
+            or any(query.first() is not None for query in (domains, previews, tunnels))
+            or any(host == name.lower() for site in vhosts for name in site['domains'])):
+        raise ValueError(f'{host} is already in use on this server. Choose another domain.')
+    return host
+
+
+def environment_config(site, env_type, config):
+    """``config`` for a new environment of ``site`` with every value checked.
 
     Raises ``ValueError`` with a message for the caller.
     """
     config = dict(config or {})
+    if config.get('domain'):
+        config['domain'] = free_hostname(config['domain'])
+    else:
+        domains = site.application.domains if site.application else []
+        free_hostname(EnvironmentDomainService.generate_domain(
+            domains[0].name if domains else '', env_type, config.get('branch')))
     limits = resource_limits(config.pop('resource_limits', None) or {})
     if limits:
         config['resource_limits'] = {_LIMITS[name][0]: value for name, value in limits.items()}

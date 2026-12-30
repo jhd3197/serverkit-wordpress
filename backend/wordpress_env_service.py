@@ -54,8 +54,12 @@ class WordPressEnvService:
         Returns:
             Dict with success status and environment info
         """
+        prod_site = WordPressSite.query.get(production_site_id)
+        if not prod_site:
+            return {'success': False, 'error': 'Production site not found'}
+
         try:
-            config = guards.environment_config(config)
+            config = guards.environment_config(prod_site, env_type, config)
         except ValueError as e:
             return {'success': False, 'error': str(e)}
 
@@ -72,11 +76,6 @@ class WordPressEnvService:
         # Validate environment type
         if env_type not in ['development', 'staging']:
             return {'success': False, 'error': 'Invalid environment type. Must be development or staging.'}
-
-        # Get production site
-        prod_site = WordPressSite.query.get(production_site_id)
-        if not prod_site:
-            return {'success': False, 'error': 'Production site not found'}
 
         if not prod_site.is_production:
             return {'success': False, 'error': 'Source site is not a production site'}

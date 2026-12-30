@@ -132,3 +132,107 @@ def test_changed_limits_are_checked_too(client, owner, site, stacks, tmp_path):
     assert json.loads(staging.resource_limits) == {'memory': '256m'}
     limits = yaml.safe_load(compose.read_text())['services']['wordpress']['deploy']['resources']
     assert limits == {'limits': {'memory': '256m'}}
+
+
+@pytest.fixture
+def hosts(app, monkeypatch):
+    """Hostnames this panel already serves, one per way of claiming one."""
+    from app import db
+    from app.models.application_preview import ApplicationPreview
+    from app.models.domain import Domain
+    from app.models.exposed_service import ExposedService
+    from app.services.nginx_service import NginxService
+    from app.services.site_domain_service import SiteDomainService
+    other = make_application(db, name='bob-shop', user_id=make_user(db, 'bob').id)
+    monkeypatch.setattr(SiteDomainService, 'panel_host', classmethod(lambda cls: 'panel.example.com'))
+    monkeypatch.setattr(NginxService, 'list_sites', classmethod(lambda cls: [
+        {'name': 'wp-bob-shop-staging', 'domains': ['staging.bob.example.com']}]))
+    db.session.add_all([
+        Domain(name='Bob.example.com', application_id=other.id),
+        ApplicationPreview(application_id=other.id, domain='pr-1.example.com', status='running', pr_number=1),
+        ExposedService(hostname='tunnel.example.com', tunnel_id=1, port=80),
+    ])
+    db.session.commit()
+    return ['panel.example.com', 'bob.example.com', 'BOB.example.com.', 'pr-1.example.com',
+            'tunnel.example.com', 'staging.bob.example.com']
+
+
+NOT_A_HOST = ['new.example.com; } server { listen 81', 'new.example.com:80; include /etc/x',
+              'new.example.com\nreturn 200;', 'localhost', '203.0.113.9', '*.example.com',
+              ['a.example.com']]
+
+
+def test_an_environment_cannot_take_a_hostname_in_use(client, owner, site, stacks, hosts):
+    for host in hosts:
+        reply = _create(client, site, owner, domain=host)
+        assert (host, reply.status_code) == (host, 400)
+        result = WordPressEnvService.create_environment(site.id, 'development', {'domain': host}, owner.id)
+        assert (host, result['success']) == (host, False)
+    assert stacks == []
+
+
+@pytest.mark.parametrize('host', NOT_A_HOST)
+def test_an_environment_domain_is_only_a_hostname(client, owner, site, stacks, host):
+    assert _create(client, site, owner, domain=host).status_code == 400
+    assert not WordPressEnvService.create_environment(
+        site.id, 'development', {'domain': host}, owner.id)['success']
+    assert stacks == []
+
+
+def test_the_suggested_hostname_must_be_free_too(client, owner, site, stacks, hosts):
+    from app import db
+    from app.models.domain import Domain
+    db.session.add(Domain(name='example.com', application_id=site.application_id, is_primary=True))
+    db.session.add(Domain(name='staging.example.com', application_id=99))
+    db.session.commit()
+    assert _create(client, site, owner).status_code == 400
+    assert stacks == []
+
+    _create(client, site, owner, domain='free.example.com')
+    assert len(stacks) == 1
+
+
+def test_a_new_site_cannot_take_a_hostname_in_use(client, owner, hosts, monkeypatch):
+    from app.services.site_domain_service import SiteDomainService
+    from app.services.template_service import TemplateService
+    installs = []
+    monkeypatch.setattr(TemplateService, 'install_template', classmethod(
+        lambda cls, **kwargs: installs.append(kwargs['app_name']) or {'success': False, 'error': 'stop'}))
+    monkeypatch.setattr(SiteDomainService, 'subdomain_for', classmethod(
+        lambda cls, name, base=None: f'{name}.example.com'))
+
+    def create(**fields):
+        return client.post('/api/v1/wordpress/sites', headers=headers_for(owner),
+                           json={'name': 'New Shop', **fields})
+    for label in ('panel', 'bob', 'tunnel'):
+        assert 'already in use' in create(subdomain=label).get_json()['error']
+    for host in hosts + ['https://panel.example.com/']:
+        assert 'already in use' in create(domain=host).get_json()['error']
+    assert 'valid domain' in create(domain='203.0.113.9').get_json()['error']
+    assert installs == []
+
+    create(domain='https://New-Shop.example.net/')
+    assert installs == ['new-shop']
+
+
+def test_attaching_a_domain_keeps_the_sites_own_and_refuses_others(app, owner, site, hosts, monkeypatch):
+    from app import db
+    from app.models.domain import Domain
+    from app.services.dns_provider_service import DNSProviderService
+    WordPressService = _EXT['wordpress_service'].WordPressService
+    db.session.add(Domain(name='alice.example.com', application_id=site.application_id))
+    db.session.commit()
+    records, published = [], []
+    monkeypatch.setattr(DNSProviderService, 'ensure_a_record', classmethod(
+        lambda cls, host, ip: records.append(host) or {'created': True}))
+    monkeypatch.setattr(WordPressService, '_write_app_vhost', classmethod(
+        lambda cls, service: published.append(service.name) or {}))
+
+    def attach(host):
+        return WordPressService.attach_custom_domain(site.application, host, migrate=False)
+    for host in hosts:
+        assert not attach(host)['success']
+    assert (records, published) == ([], [])
+
+    assert attach('alice.example.com')['success']
+    assert records == ['alice.example.com']

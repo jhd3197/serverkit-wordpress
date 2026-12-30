@@ -159,7 +159,7 @@ def create_environment(prod_id):
         return jsonify({'error': 'Invalid environment type. Must be development, staging, or multidev.'}), 400
 
     try:
-        config = guards.environment_config(data)
+        config = guards.environment_config(site, env_type, data)
     except ValueError as e:
         return jsonify({'error': str(e)}), 400
 
