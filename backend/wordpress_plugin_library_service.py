@@ -27,6 +27,7 @@ from typing import Dict, List, Optional
 from app import db, paths
 from app.models.wordpress_custom_plugin import WordPressCustomPlugin, WordPressSitePlugin
 from app.models.wordpress_site import WordPressSite
+from .site_files import inside
 from .wordpress_service import WordPressService
 from app.utils.system import run_privileged
 
@@ -337,10 +338,14 @@ class WordPressPluginLibraryService:
         if not os.path.isdir(cache):
             raise PluginLibraryError('Plugin is not synced yet — sync it first')
 
-        target = os.path.join(cls._site_root(site), 'wp-content', 'plugins', plugin.slug)
+        try:
+            folder = inside(cls._site_root(site), 'wp-content', 'plugins')
+        except ValueError as e:
+            raise PluginLibraryError(str(e))
+        target = os.path.join(folder, plugin.slug)
         # Fresh copy: remove any prior version, then copy the cache (minus .git).
         run_privileged(['rm', '-rf', target])
-        run_privileged(['mkdir', '-p', os.path.dirname(target)])
+        run_privileged(['mkdir', '-p', folder])
         run_privileged(['cp', '-a', cache, target])
         git_dir = os.path.join(target, '.git')
         if os.path.exists(git_dir):

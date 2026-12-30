@@ -21,7 +21,9 @@ from app import db
 from app.models.application import Application
 from app.models.wordpress_site import WordPressSite, DatabaseSnapshot, SyncJob
 from app.services.db_sync_service import DatabaseSyncService
+from app.utils.system import run_privileged
 from . import guards
+from .site_files import inside
 from .wordpress_service import WordPressService
 from app.services.database_service import DatabaseService
 
@@ -438,11 +440,12 @@ class WordPressEnvService:
             if os.path.exists(target_path):
                 shutil.rmtree(target_path)
 
-            shutil.copytree(source_path, target_path)
+            # Links stay links. Following them would copy whatever file on the
+            # host the site has linked to into a folder it can read.
+            shutil.copytree(source_path, target_path, symlinks=True)
 
             # Set permissions
-            import subprocess
-            subprocess.run(['sudo', 'chown', '-R', 'www-data:www-data', target_path], capture_output=True)
+            run_privileged(['chown', '-R', 'www-data:www-data', target_path])
 
             return {'success': True}
 
@@ -453,12 +456,11 @@ class WordPressEnvService:
     def _update_wp_config(cls, wp_path: str, db_name: str = None,
                           db_prefix: str = None, site_url: str = None) -> Dict:
         """Update wp-config.php for the new environment."""
-        config_path = os.path.join(wp_path, 'wp-config.php')
-
-        if not os.path.exists(config_path):
-            return {'success': False, 'error': 'wp-config.php not found'}
-
         try:
+            config_path = inside(wp_path, 'wp-config.php')
+            if not os.path.exists(config_path):
+                return {'success': False, 'error': 'wp-config.php not found'}
+
             with open(config_path, 'r') as f:
                 content = f.read()
 
@@ -513,12 +515,8 @@ class WordPressEnvService:
         if not site.application or not site.application.root_path:
             return None
 
-        config_path = os.path.join(site.application.root_path, 'wp-config.php')
-        if not os.path.exists(config_path):
-            return None
-
         try:
-            with open(config_path, 'r') as f:
+            with open(inside(site.application.root_path, 'wp-config.php'), 'r') as f:
                 content = f.read()
 
             import re

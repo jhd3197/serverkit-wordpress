@@ -13,6 +13,7 @@ from app import paths
 from app.utils.system import run_privileged, privileged_cmd
 
 from . import guards, wp_stack_backup
+from .site_files import inside
 
 
 class WordPressService:
@@ -873,7 +874,7 @@ define('WP_AUTO_UPDATE_CORE', 'minor');
             )
 
             # Protect wp-config.php
-            wp_config = os.path.join(path, 'wp-config.php')
+            wp_config = inside(path, 'wp-config.php')
             if os.path.exists(wp_config):
                 run_privileged(['chmod', '600', wp_config])
 
@@ -883,8 +884,6 @@ define('WP_AUTO_UPDATE_CORE', 'minor');
     @classmethod
     def _create_htaccess_security(cls, path: str):
         """Create security rules in .htaccess."""
-        htaccess_path = os.path.join(path, '.htaccess')
-
         security_rules = '''
 # ServerKit Security Rules
 # Protect wp-config.php
@@ -917,6 +916,7 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
 
         try:
             # Read existing htaccess
+            htaccess_path = inside(path, '.htaccess')
             existing = ''
             if os.path.exists(htaccess_path):
                 with open(htaccess_path, 'r') as f:
