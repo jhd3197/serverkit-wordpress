@@ -110,3 +110,68 @@ def test_a_replaced_snapshot_file_is_left_alone(client, tenants, dumps):
     assert dumps == []
     assert client.delete(url, headers=headers_for(tenants.alice)).status_code == 200
     assert os.path.exists(mine['file_path'])
+
+
+@pytest.fixture
+def backups(app, monkeypatch, tmp_path):
+    """Every privileged command is recorded; folders are really made."""
+    folder = tmp_path / 'backups'
+    folder.mkdir()
+    monkeypatch.setattr(WordPressService, 'BACKUP_DIR', str(folder))
+    module = _EXT['wordpress_service']
+    commands = []
+
+    def run(cmd, *args, **kwargs):
+        commands.append(cmd)
+        if cmd[0] == 'mkdir':
+            os.makedirs(cmd[-1], exist_ok=True)
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+    monkeypatch.setattr(module, 'run_privileged', run)
+    monkeypatch.setattr(module.wp_stack_backup, 'stack_services', lambda path: None)
+    return SimpleNamespace(folder=folder, commands=commands)
+
+
+def _names(client, site, owner):
+    reply = client.get(f'/api/v1/wordpress/sites/{site.application_id}/backups', headers=headers_for(owner))
+    assert reply.status_code == 200
+    return [b['name'] for b in reply.get_json()['backups']], reply.get_json()['backups']
+
+
+def test_a_site_lists_only_its_own_backups(client, tenants, backups):
+    for name in ('shop_20260101_020000', 'shop-two_20260101_020000'):
+        (backups.folder / name).mkdir()
+    names, rows = _names(client, tenants.alices, tenants.alice)
+    assert names == ['shop_20260101_020000']
+    assert 'path' not in rows[0]
+
+
+def test_environments_of_two_sites_get_their_own_backups(client, tenants, backups, tmp_path):
+    """Both live in a folder "staging", and schedules start in the same second."""
+    from app import db
+    for site in (tenants.alices, tenants.bobs):
+        site.application.root_path = str(tmp_path / f'wp-{site.db_name}' / 'staging')
+    db.session.commit()
+    (backups.folder / 'staging_20260101_020000').mkdir()
+    made = [WordPressService.backup_wordpress(site.application.root_path, include_db=False)['backup_name']
+            for site in (tenants.alices, tenants.bobs)]
+    assert made[0] != made[1]
+    assert _names(client, tenants.alices, tenants.alice)[0] == made[:1]
+    assert _names(client, tenants.bobs, tenants.bob)[0] == made[1:]
+
+
+def test_only_a_sites_own_backup_is_restored_to_it(app, client, tenants, backups):
+    from app import db
+    admin = headers_for(make_user(db, 'root', role='admin'))
+    (backups.folder / 'shop-two_20260101_020000').mkdir()
+    url = f'/api/v1/wordpress/sites/{tenants.alices.application_id}/restore'
+    for name in ('shop-two_20260101_020000', '../alices', ['x']):
+        assert client.post(url, json={'backup_name': name}, headers=admin).status_code == 404
+    assert backups.commands == []
+
+
+@pytest.mark.parametrize('name', ['..', '.', '', '../shop', '/etc', None])
+def test_a_backup_name_is_not_a_path(app, backups, tmp_path, name):
+    (tmp_path / 'shop').mkdir()
+    assert not WordPressService.delete_backup(name)['success']
+    assert not WordPressService.restore_backup(name, str(tmp_path / 'shop'))['success']
+    assert backups.commands == []

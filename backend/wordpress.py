@@ -1280,9 +1280,10 @@ def list_backups(app_id):
     if not ResourceGrantService.can_access_app(user, app):
         return jsonify({'error': 'Access denied'}), 403
 
-    import os
-    site_name = os.path.basename(app.root_path)
-    backups = WordPressService.list_backups(site_name)
+    backups = WordPressService.list_backups(app.root_path)
+    if not user.is_admin:
+        for backup in backups:
+            backup.pop('path')
     return jsonify({'backups': backups}), 200
 
 
@@ -1299,6 +1300,9 @@ def restore_backup(app_id):
 
     if not data or 'backup_name' not in data:
         return jsonify({'error': 'backup_name is required'}), 400
+
+    if not WordPressService.is_backup_of(data['backup_name'], app.root_path):
+        return jsonify({'error': 'This site has no such backup'}), 404
 
     result = WordPressService.restore_backup(data['backup_name'], app.root_path)
     return jsonify(result), 200 if result['success'] else 400

@@ -1,4 +1,6 @@
+import hashlib
 import os
+import re
 import subprocess
 import secrets
 import string
@@ -557,12 +559,40 @@ define('WP_AUTO_UPDATE_CORE', 'minor');
         result = cls.wp_cli(path, ['theme', 'activate', theme])
         return result
 
+    @staticmethod
+    def _backup_label(path: str) -> str:
+        """What a site's backups are called. The folder name alone is not
+        enough: every staging environment lives in a folder "staging"."""
+        path = os.path.normpath(path)
+        return f'{os.path.basename(path)}+{hashlib.sha256(path.encode()).hexdigest()[:8]}'
+
+    @classmethod
+    def is_backup_of(cls, backup_name: str, path: str) -> bool:
+        """Whether a backup was taken of the site at ``path``."""
+        labels = [cls._backup_label(path)]
+        parent, folder = os.path.split(os.path.normpath(path))
+        # Older backups carry only the folder name, which says nothing for an
+        # environment ("wp-<site>/staging").
+        if not os.path.basename(parent).startswith('wp-'):
+            labels.append(folder)
+        return isinstance(backup_name, str) and any(
+            re.fullmatch(re.escape(label) + r'_\d{8}_\d{6}', backup_name) for label in labels)
+
+    @classmethod
+    def _backup_folder(cls, backup_name: str) -> Optional[str]:
+        """The folder of an existing backup, or None. Only a plain name counts:
+        the folder is read, and deleted, as root."""
+        if (not isinstance(backup_name, str) or not backup_name.strip('.')
+                or not re.fullmatch(r'[\w.+ -]+', backup_name)):
+            return None
+        backup_path = os.path.join(cls.BACKUP_DIR, backup_name)
+        return backup_path if os.path.isdir(backup_path) else None
+
     @classmethod
     def backup_wordpress(cls, path: str, include_db: bool = True) -> Dict:
         """Create a backup of WordPress installation."""
         timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-        site_name = os.path.basename(path)
-        backup_name = f'{site_name}_{timestamp}'
+        backup_name = f'{cls._backup_label(path)}_{timestamp}'
         backup_path = os.path.join(cls.BACKUP_DIR, backup_name)
 
         try:
@@ -670,8 +700,8 @@ define('WP_AUTO_UPDATE_CORE', 'minor');
             path, os.path.join(backup_path, 'html.tar.gz'), stack=stack)
 
     @classmethod
-    def list_backups(cls, site_name: str = None) -> List[Dict]:
-        """List available backups."""
+    def list_backups(cls, path: str = None) -> List[Dict]:
+        """List available backups, or only those of the site at ``path``."""
         backups = []
 
         if not os.path.exists(cls.BACKUP_DIR):
@@ -681,7 +711,7 @@ define('WP_AUTO_UPDATE_CORE', 'minor');
             for name in os.listdir(cls.BACKUP_DIR):
                 backup_path = os.path.join(cls.BACKUP_DIR, name)
                 if os.path.isdir(backup_path):
-                    if site_name and not name.startswith(site_name):
+                    if path and not cls.is_backup_of(name, path):
                         continue
 
                     # Get backup info
@@ -717,9 +747,9 @@ define('WP_AUTO_UPDATE_CORE', 'minor');
     @classmethod
     def restore_backup(cls, backup_name: str, target_path: str) -> Dict:
         """Restore a WordPress backup."""
-        backup_path = os.path.join(cls.BACKUP_DIR, backup_name)
+        backup_path = cls._backup_folder(backup_name)
 
-        if not os.path.exists(backup_path):
+        if not backup_path:
             return {'success': False, 'error': 'Backup not found'}
 
         try:
@@ -778,9 +808,9 @@ define('WP_AUTO_UPDATE_CORE', 'minor');
     @classmethod
     def delete_backup(cls, backup_name: str) -> Dict:
         """Delete a backup."""
-        backup_path = os.path.join(cls.BACKUP_DIR, backup_name)
+        backup_path = cls._backup_folder(backup_name)
 
-        if not os.path.exists(backup_path):
+        if not backup_path:
             return {'success': False, 'error': 'Backup not found'}
 
         try:
