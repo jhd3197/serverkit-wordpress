@@ -100,6 +100,11 @@ class WordPressEnvService:
             prod_path = prod_app.root_path
             base_path = os.path.dirname(prod_path)
             env_path = os.path.join(base_path, f"{os.path.basename(prod_path)}_{env_type}")
+            # The copy replaces what is there, so never pick another service's folder.
+            if Application.query.filter(db.or_(
+                    Application.root_path == env_path,
+                    Application.root_path.startswith(env_path + os.sep, autoescape=True))).first():
+                env_path = f'{env_path}_{short_id}'
 
             # Step 1: Clone the database if requested
             if config.get('clone_db', True):

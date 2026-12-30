@@ -83,6 +83,23 @@ def test_a_linked_wp_config_is_neither_read_nor_written(host):
     assert "'DB_NAME', 'alice'" in (host.root / 'wp-config.php').read_text()
 
 
+def test_an_environment_never_replaces_another_services_folder(host, monkeypatch):
+    from app import db
+    taken = host.tmp / 'alice_development'
+    taken.mkdir()
+    (taken / 'keep.txt').write_text('bob')
+    make_application(db, name='bob', user_id=make_user(db, 'bob').id, root_path=str(taken))
+    (host.root / 'wp-config.php').write_text(CONFIG)
+
+    result = WordPressEnvService.create_environment(
+        host.site.id, 'development', {'clone_db': False, 'name': 'alice dev'}, host.site.application.user_id)
+    assert result['success'], result
+    assert (taken / 'keep.txt').read_text() == 'bob'
+    root = result['application']['root_path']
+    assert root != str(taken)
+    assert os.path.isfile(os.path.join(root, 'index.php'))
+
+
 @pytest.fixture
 def commands(monkeypatch):
     ran = []
