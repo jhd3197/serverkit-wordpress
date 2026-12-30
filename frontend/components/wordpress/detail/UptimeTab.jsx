@@ -10,7 +10,7 @@ import { Select, SelectTrigger, SelectContent, SelectItem, SelectValue } from 's
 import { SkeletonBoundary } from 'serverkit-sdk';
 import { OverviewGridSkeleton } from './wpDetailShared';
 import { InfoList, InfoItem } from 'serverkit-sdk';
-import { useTranslation, useFormat } from 'serverkit-sdk';
+import { useAuth, useTranslation, useFormat } from 'serverkit-sdk';
 
 // Uptime Tab — per-site health + uptime % via a bound status-page component (#26).
 // Health is polled server-side every 5 min; outages auto-open incidents and alert
@@ -19,6 +19,7 @@ const UptimeTab = ({ siteId }) => {
     const { t } = useTranslation();
     const { formatDateTime } = useFormat();
     const toast = useToast();
+    const isAdmin = useAuth().user?.role === 'admin';
     const [data, setData] = useState(null);
     const [loading, setLoading] = useState(true);
     const [pageId, setPageId] = useState('');
@@ -100,12 +101,14 @@ const UptimeTab = ({ siteId }) => {
                                 <p className="hint">{t('wp.uptimeTab.awaitingTheFirstHealthCheckRuns', 'Awaiting the first health check (runs within 5 minutes).')}</p>
                             )}
                             <p className="hint">{t('wp.uptimeTab.uptimeAccruesFromThe5Minute', 'Uptime accrues from the 5-minute health checks; only fully-healthy checks count, so degraded periods reduce it. This site appears on its status page and auto-opens an incident on an outage (auto-resolved on recovery).')}</p>
-                            <div className="app-detail-actions">
-                                <Button variant="outline" size="sm" disabled={busy} onClick={handleDetach}>{t('wp.uptimeTab.removeFromStatusPage', 'Remove from status page')}</Button>
-                            </div>
+                            {isAdmin && (
+                                <div className="app-detail-actions">
+                                    <Button variant="outline" size="sm" disabled={busy} onClick={handleDetach}>{t('wp.uptimeTab.removeFromStatusPage', 'Remove from status page')}</Button>
+                                </div>
+                            )}
                         </div>
                     </div>
-                ) : (
+                ) : isAdmin && (
                     <div className="app-panel">
                         <div className="app-panel-header">{t('wp.uptimeTab.addToStatusPage', 'Add to status page')}</div>
                         <div className="app-panel-body">

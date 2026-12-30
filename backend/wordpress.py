@@ -571,8 +571,9 @@ def get_site_status_page(app_id):
     if wp_site:
         comp = StatusComponent.query.filter_by(wordpress_site_id=wp_site.id).first()
         component = comp.to_dict() if comp else None
+    # Only an admin can attach the site, and pages of other people may be private.
     pages = [{'id': p.id, 'name': p.name, 'slug': p.slug}
-             for p in StatusPage.query.order_by(StatusPage.name).all()]
+             for p in StatusPage.query.order_by(StatusPage.name).all()] if user.is_admin else []
     return jsonify({
         'health_status': wp_site.health_status if wp_site else None,
         'last_health_check': (wp_site.last_health_check.isoformat()
@@ -1648,12 +1649,31 @@ def _resolve_wp_site(site_or_app_id):
     return WordPressSite.query.filter_by(application_id=site_or_app_id).first()
 
 
+def _public_plugin(plugin):
+    """A library plugin as people who are not administrators see it: without
+    where it comes from (a private repository or a folder on the server), or
+    what went wrong there."""
+    hidden = ('source_url', 'connection_id')
+    plugin = {key: value for key, value in plugin.items() if key not in hidden}
+    if plugin.get('sync_error'):
+        plugin['sync_error'] = 'Sync failed'
+    return plugin
+
+
+def _may_open_site(user, site_id):
+    site = WordPressSite.query.get(site_id)
+    return bool(site and site.application and ResourceGrantService.can_access_app(user, site.application))
+
+
 @wordpress_bp.route('/plugins/library', methods=['GET'])
 @jwt_required()
 def list_library_plugins():
     """List all plugins in the global library."""
     from .wordpress_plugin_library_service import WordPressPluginLibraryService
-    return jsonify({'plugins': WordPressPluginLibraryService.list_plugins()}), 200
+    plugins = WordPressPluginLibraryService.list_plugins()
+    if not get_current_user().is_admin:
+        plugins = [_public_plugin(plugin) for plugin in plugins]
+    return jsonify({'plugins': plugins}), 200
 
 
 @wordpress_bp.route('/plugins/library', methods=['POST'])
@@ -1679,6 +1699,11 @@ def get_library_plugin(plugin_id):
     data = WordPressPluginLibraryService.get_plugin(plugin_id)
     if not data:
         return jsonify({'error': 'Plugin not found'}), 404
+    user = get_current_user()
+    if not user.is_admin:
+        data = _public_plugin(data)
+        data['installations'] = [inst for inst in data['installations']
+                                 if _may_open_site(user, inst['wordpress_site_id'])]
     return jsonify(data), 200
 
 

@@ -208,9 +208,11 @@ function WordPressPluginLibrary() {
                                 )}
 
                                 <div className="wp-plib-card__meta">
-                                    <span className="wp-plib-card__source" title={plugin.source_url}>
-                                        <SourceIcon size={13} /> {plugin.source_url}
-                                    </span>
+                                    {plugin.source_url && (
+                                        <span className="wp-plib-card__source" title={plugin.source_url}>
+                                            <SourceIcon size={13} /> {plugin.source_url}
+                                        </span>
+                                    )}
                                     <span className="wp-plib-card__branch">{plugin.branch}</span>
                                 </div>
 
