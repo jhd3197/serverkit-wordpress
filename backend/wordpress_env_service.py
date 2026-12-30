@@ -109,14 +109,8 @@ class WordPressEnvService:
             # Step 1: Clone the database if requested
             if config.get('clone_db', True):
                 # First create a snapshot
-                snapshot_result = DatabaseSyncService.create_snapshot(
-                    db_name=prod_site.db_name,
-                    name=f"pre_env_create_{env_type}",
-                    tag=f"env-create-{env_type}",
-                    host=prod_site.db_host,
-                    user=prod_site.db_user,
-                    password=cls._get_db_password(prod_site)
-                )
+                snapshot_result = cls.snapshot_site(
+                    prod_site, f"pre_env_create_{env_type}", tag=f"env-create-{env_type}")
 
                 if not snapshot_result['success']:
                     return {'success': False, 'error': f"Failed to create snapshot: {snapshot_result.get('error')}"}
@@ -240,6 +234,37 @@ class WordPressEnvService:
             return {'success': False, 'error': str(e)}
 
     @classmethod
+    def snapshot_site(cls, site: WordPressSite, name: str, **options) -> Dict:
+        """Dump the site's database into a file no other site can share.
+
+        The panel names the file after ``name`` alone, so two sites with a
+        snapshot called "before update" would write to the same file, and
+        restoring one would load the other's data."""
+        name = str(name)[:80]
+        result = DatabaseSyncService.create_snapshot(
+            db_name=site.db_name,
+            name=f'{name}_{site.id}_{secrets.token_hex(6)}',
+            host=site.db_host,
+            user=site.db_user,
+            password=cls._get_db_password(site),
+            **options
+        )
+        if result.get('success'):
+            result['snapshot']['name'] = name
+        return result
+
+    @staticmethod
+    def snapshot_file_changed(snapshot: DatabaseSnapshot) -> bool:
+        """Whether the snapshot's file was written again after it was taken.
+
+        Before every file got its own name, another site's snapshot could
+        replace it. The size kept with the row tells the two apart."""
+        try:
+            return bool(snapshot.size_bytes) and os.path.getsize(snapshot.file_path) != snapshot.size_bytes
+        except OSError:
+            return False
+
+    @classmethod
     def sync_environment(cls, env_site_id: int, options: Dict = None) -> Dict:
         """
         Sync an environment from its production source.
@@ -283,14 +308,8 @@ class WordPressEnvService:
             sync_config.update(options)
 
             # Create snapshot before sync
-            snapshot_result = DatabaseSyncService.create_snapshot(
-                db_name=env_site.db_name,
-                name=f"pre_sync_{datetime.now().strftime('%Y%m%d_%H%M%S')}",
-                tag='pre-sync',
-                host=env_site.db_host,
-                user=env_site.db_user,
-                password=cls._get_db_password(env_site)
-            )
+            snapshot_result = cls.snapshot_site(
+                env_site, f"pre_sync_{datetime.now().strftime('%Y%m%d_%H%M%S')}", tag='pre-sync')
 
             # Clone production to environment
             clone_options = {

@@ -15,7 +15,6 @@ from typing import Dict, List, Optional
 
 from app import db
 from app.models.wordpress_site import WordPressSite, DatabaseSnapshot
-from app.services.db_sync_service import DatabaseSyncService
 from app.utils.git_security import git_argv, git_env, validate_ref_name, validate_repo_url
 from .site_files import inside
 from .wordpress_env_service import WordPressEnvService
@@ -173,15 +172,9 @@ class GitWordPressService:
 
             # Create pre-deploy snapshot
             if create_snapshot:
-                snapshot_result = DatabaseSyncService.create_snapshot(
-                    db_name=site.db_name,
-                    name=f"pre_deploy_{datetime.now().strftime('%Y%m%d_%H%M%S')}",
-                    tag='pre-deploy',
-                    commit_sha=site.last_deploy_commit,
-                    host=site.db_host,
-                    user=site.db_user,
-                    password=WordPressEnvService._get_db_password(site)
-                )
+                snapshot_result = WordPressEnvService.snapshot_site(
+                    site, f"pre_deploy_{datetime.now().strftime('%Y%m%d_%H%M%S')}",
+                    tag='pre-deploy', commit_sha=site.last_deploy_commit)
 
                 if snapshot_result['success']:
                     # Save snapshot to database
