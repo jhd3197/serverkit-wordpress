@@ -93,8 +93,38 @@ def stack_services(path):
         container = (services.get(db) or {}).get('container_name')
         if container:
             db_names.append(str(container))
+    wordpress_spec = services.get(wordpress) or {}
     return {'wordpress': wordpress, 'db': db, 'db_names': db_names,
-            'wordpress_image': str((services.get(wordpress) or {}).get('image') or '')}
+            'wordpress_image': str(wordpress_spec.get('image') or ''),
+            'container_name': wordpress_spec.get('container_name')}
+
+
+def _env_value(path, key):
+    try:
+        with open(os.path.join(path, '.env'), encoding='utf-8') as stream:
+            for line in stream:
+                name, _, value = line.strip().partition('=')
+                if name == key:
+                    return value.strip('"\'')
+    except OSError:
+        pass
+    return None
+
+
+def wordpress_container(path):
+    """Name of the WordPress container of the stack in ``path``, or ``None``.
+
+    It comes from the stack's own compose file, never from the service's name.
+    An owner can rename their service, and could give it the name of another
+    tenant's container to have these commands run in there."""
+    stack = stack_services(path)
+    if not stack or not stack['wordpress']:
+        return None
+    name = re.sub(r'\$\{(\w+)\}|\$(\w+)',
+                  lambda m: _env_value(path, m.group(1) or m.group(2)) or m.group(0),
+                  str(stack['container_name'] or ''))
+    # Without a container_name, fall back to the folder, which the panel named.
+    return name if name and '$' not in name else os.path.basename(os.path.normpath(path))
 
 
 def _compose(path):

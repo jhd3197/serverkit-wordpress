@@ -162,3 +162,54 @@ def test_only_the_sites_own_environment_can_be_deleted(client, tenants, monkeypa
 
     assert client.delete(f'{url}/{alices_staging.id}', headers=headers).status_code == 200
     assert torn_down == [alices_staging.id]
+
+
+COMPOSE = '''services:
+  wordpress:
+    image: serverkit-wp-runtime:x
+    container_name: {container}
+  db:
+    image: mysql:8.4
+'''
+
+
+@pytest.mark.parametrize('container', ['alice-shop', '${APP_NAME}'])
+def test_renaming_a_service_does_not_reach_another_container(client, tenants, monkeypatch, tmp_path, container):
+    """Commands and logs stay with the site's own container, whatever the
+    owner calls the service."""
+    from types import SimpleNamespace
+    from app import db
+    import subprocess
+    (tmp_path / 'docker-compose.yml').write_text(COMPOSE.format(container=container))
+    (tmp_path / '.env').write_text('DB_PASSWORD=x\nAPP_NAME=alice-shop\n')
+    service = tenants.alices.application
+    service.root_path = str(tmp_path)
+    db.session.commit()
+    headers = headers_for(tenants.alice)
+    renamed = client.put(f'/api/v1/apps/{service.id}', json={'name': 'bob-shop-staging-wp'}, headers=headers)
+    assert renamed.status_code == 200
+
+    asked = []
+
+    def run(cmd, *args, **kwargs):
+        asked.extend(part for part in cmd if part in ('alice-shop', 'bob-shop-staging-wp'))
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+    monkeypatch.setattr(subprocess, 'run', run)
+
+    assert WordPressService.wp_cli(service.root_path, ['option', 'get', 'home'])['success']
+    assert client.get(f'{SITES}/{tenants.alices.id}/analytics', headers=headers).status_code == 200
+    assert len(asked) >= 4
+    assert set(asked) == {'alice-shop'}
+
+
+def test_a_service_without_a_stack_has_no_container(client, tenants, monkeypatch):
+    """Anyone who may create a service picks its name, so the name alone must
+    not open the logs of the container called that."""
+    import subprocess
+    made = client.post('/api/v1/apps', headers=headers_for(tenants.alice),
+                       json={'name': 'bob-shop-staging-wp', 'app_type': 'wordpress'})
+    assert made.status_code == 201
+    monkeypatch.setattr(subprocess, 'run', lambda cmd, *a, **k: pytest.fail(f'ran {cmd}'))
+    reply = client.get(f"{SITES}/{made.get_json()['app']['id']}/analytics", headers=headers_for(tenants.alice))
+    assert reply.status_code == 200
+    assert reply.get_json()['php_errors']['available'] is False

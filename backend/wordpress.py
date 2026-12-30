@@ -12,7 +12,7 @@ from app.middleware.rbac import admin_required, auth_required, get_current_user
 from app.models import User, Application, WordPressSite
 from app.services.resource_grant_service import ResourceGrantService
 from .wordpress_service import WordPressService
-from . import guards, wp_multisite_service
+from . import guards, wp_multisite_service, wp_stack_backup
 from app import db
 
 wordpress_bp = Blueprint('wordpress', __name__)
@@ -652,9 +652,10 @@ def get_site_analytics(app_id):
         return jsonify({'error': 'Application not found'}), 404
     if not ResourceGrantService.can_access_app(user, app):
         return jsonify({'error': 'Access denied'}), 403
-    result = WpAnalyticsService.get_traffic(app.name, request.args.get('hours', 24))
+    container = wp_stack_backup.wordpress_container(app.root_path)
+    result = WpAnalyticsService.get_traffic(container, request.args.get('hours', 24))
     # PHP fatals/warnings from the WP_DEBUG log (#25 fatals; populated by #30's toggle).
-    result['php_errors'] = WpAnalyticsService.get_php_errors(app.name)
+    result['php_errors'] = WpAnalyticsService.get_php_errors(container)
     return jsonify(result), 200
 
 

@@ -109,16 +109,9 @@ define('WP_AUTO_UPDATE_CORE', 'minor');
     @classmethod
     def _wp_cli_docker(cls, path: str, command: List[str], timeout: int = None) -> Dict:
         """Execute a WP-CLI command inside a Docker WordPress container."""
-        # Resolve container name from the Application record
-        container_name = None
-        from app.models import Application
-        app = Application.query.filter_by(root_path=path).first()
-        if app:
-            container_name = app.name
-
+        container_name = wp_stack_backup.wordpress_container(path)
         if not container_name:
-            # Fallback: derive from directory name
-            container_name = os.path.basename(path)
+            return {'success': False, 'error': 'No WordPress container found for this site'}
 
         try:
             # Ensure WP-CLI is available inside the container
@@ -1854,7 +1847,8 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
         if site.application:
             site_data['name'] = site.application.name
             site_data['port'] = site.application.port
-            running = cls._check_container_running(site.application.name)
+            container = wp_stack_backup.wordpress_container(site.application.root_path)
+            running = bool(container) and cls._check_container_running(container)
             if running and site.application.status != 'running':
                 site.application.status = 'running'
             elif not running and site.application.status == 'running':
@@ -1987,7 +1981,9 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
             # 3.5) Optionally import wp-content (plugins/themes/uploads) from a zip.
             wp_content_imported = False
             if wp_content_zip_path:
-                wpc = cls._import_wp_content_zip(wp_content_zip_path, wp_site.application.name)
+                wpc = cls._import_wp_content_zip(
+                    wp_content_zip_path,
+                    wp_stack_backup.wordpress_container(wp_site.application.root_path))
                 if wpc.get('success'):
                     wp_content_imported = True
                 else:
@@ -2388,7 +2384,9 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
                 return {'success': False, 'error': f"Database clone failed: {clone_res.get('error')}"}
 
             # 3) Best-effort copy wp-content from source container to the new one.
-            cls._copy_wp_content_between_containers(source.application.name, new_site.application.name)
+            cls._copy_wp_content_between_containers(
+                wp_stack_backup.wordpress_container(source.application.root_path),
+                wp_stack_backup.wordpress_container(new_site.application.root_path))
 
             # 4) Fresh admin: the DB import replaced users with the SOURCE users, so
             #    create a brand-new administrator with a generated password.
@@ -2697,17 +2695,17 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
         db.session.delete(wp_site)
 
     @classmethod
-    def _check_container_running(cls, app_name: str) -> bool:
-        """Check if a Docker container is running by app name."""
+    def _check_container_running(cls, container_name: str) -> bool:
+        """Whether a Docker container with this name is running."""
         try:
             import subprocess
             result = subprocess.run(
-                ['docker', 'ps', '--filter', f'name={app_name}', '--format', '{{.Names}}'],
+                ['docker', 'ps', '--filter', f'name={container_name}', '--format', '{{.Names}}'],
                 capture_output=True,
                 text=True,
                 timeout=10
             )
-            return app_name in result.stdout
+            return container_name in result.stdout.split()
         except Exception:
             return False
 
