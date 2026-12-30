@@ -139,3 +139,26 @@ def test_a_developer_still_creates_sites(client, tenants, created):
     replies = _create_everything(client, tenants.alices, headers_for(tenants.alice))
     assert {r.status_code for r in replies} == {201}
     assert len(created) == 6
+
+
+def test_only_the_sites_own_environment_can_be_deleted(client, tenants, monkeypatch):
+    from app import db
+    torn_down = []
+    monkeypatch.setattr(WordPressService, '_teardown_wp_site',
+                        classmethod(lambda cls, site, **kw: torn_down.append(site.id)))
+    bobs_staging = _site(tenants.bob, 'bob-shop-sta', is_production=False,
+                         environment_type='staging', production_site_id=tenants.bobs.id)
+    alices_staging = _site(tenants.alice, 'alice-shop-sta', is_production=False,
+                           environment_type='staging', production_site_id=tenants.alices.id)
+    db.session.commit()
+    headers = headers_for(tenants.alice)
+    url = f'{SITES}/{tenants.alices.id}/environments'
+
+    foreign = client.delete(f'{url}/{bobs_staging.id}', headers=headers)
+    missing = client.delete(f'{url}/99999', headers=headers)
+    assert foreign.status_code == missing.status_code == 400
+    assert foreign.get_json() == missing.get_json()
+    assert torn_down == []
+
+    assert client.delete(f'{url}/{alices_staging.id}', headers=headers).status_code == 200
+    assert torn_down == [alices_staging.id]

@@ -2625,13 +2625,16 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
             return {'success': False, 'error': str(e)}
 
     @classmethod
-    def delete_environment(cls, env_id: int) -> Dict:
-        """Delete a non-production environment."""
+    def delete_environment(cls, env_id: int, production_site_id: int) -> Dict:
+        """Delete a non-production environment of ``production_site_id``.
+
+        The caller was checked against that production site only, so an
+        environment of any other site is reported as missing."""
         from app import db
         from app.models import WordPressSite
 
         env = WordPressSite.query.get(env_id)
-        if not env:
+        if not env or env.production_site_id != production_site_id:
             return {'success': False, 'error': 'Environment not found'}
 
         if env.is_production:

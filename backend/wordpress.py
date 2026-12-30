@@ -347,7 +347,7 @@ def delete_environment(site_id, env_id):
     _, err = _guard_sealed_app(site_id, write=True)
     if err:
         return err
-    result = WordPressService.delete_environment(env_id)
+    result = WordPressService.delete_environment(env_id, production_site_id=site_id)
     if result.get('success'):
         return jsonify(result), 200
     return jsonify(result), 400
