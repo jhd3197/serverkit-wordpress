@@ -1877,8 +1877,8 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
         if site.application:
             site_data['name'] = site.application.name
             site_data['port'] = site.application.port
-            container = wp_stack_backup.wordpress_container(site.application.root_path)
-            running = bool(container) and cls._check_container_running(container)
+            container = wp_stack_backup.find_wordpress_container(site.application.root_path)
+            running = bool(container) and container['state'] == 'running'
             if running and site.application.status != 'running':
                 site.application.status = 'running'
             elif not running and site.application.status == 'running':
@@ -2729,21 +2729,6 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
             db.session.delete(wp_site.application)
 
         db.session.delete(wp_site)
-
-    @classmethod
-    def _check_container_running(cls, container_name: str) -> bool:
-        """Whether a Docker container with this name is running."""
-        try:
-            import subprocess
-            result = subprocess.run(
-                ['docker', 'ps', '--filter', f'name={container_name}', '--format', '{{.Names}}'],
-                capture_output=True,
-                text=True,
-                timeout=10
-            )
-            return container_name in result.stdout.split()
-        except Exception:
-            return False
 
     # ── PR Preview Environments (best-effort) ─────────────────────────────────
     # Hooks driven by PreviewService when a PR opens/closes against a WordPress

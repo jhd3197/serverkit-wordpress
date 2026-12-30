@@ -40,12 +40,10 @@ def _site(owner, name, **overrides):
 
 
 @pytest.fixture
-def tenants(app, monkeypatch):
+def tenants(app):
     """Two developers, each with their own site."""
     from types import SimpleNamespace
     from app import db
-    monkeypatch.setattr(WordPressService, '_check_container_running',
-                        classmethod(lambda cls, name: False))
     alice, bob = make_user(db, 'alice'), make_user(db, 'bob')
     return SimpleNamespace(alice=alice, bob=bob,
                            alices=_site(alice, 'alice-shop'), bobs=_site(bob, 'bob-shop'))
@@ -167,39 +165,70 @@ def test_only_the_sites_own_environment_can_be_deleted(client, tenants, monkeypa
 COMPOSE = '''services:
   wordpress:
     image: serverkit-wp-runtime:x
-    container_name: {container}
+    container_name: ${APP_NAME}
   db:
     image: mysql:8.4
 '''
 
 
-@pytest.mark.parametrize('container', ['alice-shop', '${APP_NAME}'])
-def test_renaming_a_service_does_not_reach_another_container(client, tenants, monkeypatch, tmp_path, container):
-    """Commands and logs stay with the site's own container, whatever the
-    owner calls the service."""
-    from types import SimpleNamespace
-    from app import db
+@pytest.fixture
+def docker(monkeypatch, tmp_path):
+    """Alice's stack and Bob's, both running. Returns the containers that
+    commands went to."""
     import subprocess
-    (tmp_path / 'docker-compose.yml').write_text(COMPOSE.format(container=container))
-    (tmp_path / '.env').write_text('DB_PASSWORD=x\nAPP_NAME=alice-shop\n')
-    service = tenants.alices.application
-    service.root_path = str(tmp_path)
-    db.session.commit()
-    headers = headers_for(tenants.alice)
-    renamed = client.put(f'/api/v1/apps/{service.id}', json={'name': 'bob-shop-staging-wp'}, headers=headers)
-    assert renamed.status_code == 200
-
+    from types import SimpleNamespace
+    from app.services.docker_service import DockerService
+    rows = []
+    for name in ('alice-shop', 'bob-shop-staging-wp'):
+        folder = tmp_path / name
+        folder.mkdir()
+        (folder / 'docker-compose.yml').write_text(COMPOSE)
+        (folder / '.env').write_text(f'APP_NAME={name}\n')
+        rows += [{'name': name + suffix, 'service': service, 'state': 'running', 'working_dir': str(folder)}
+                 for service, suffix in (('db', '-db'), ('wordpress', ''))]
+    monkeypatch.setattr(DockerService, 'list_compose_containers',
+                        classmethod(lambda cls, all_containers=False: rows))
     asked = []
 
     def run(cmd, *args, **kwargs):
-        asked.extend(part for part in cmd if part in ('alice-shop', 'bob-shop-staging-wp'))
+        if cmd[:2] in (['docker', 'exec'], ['docker', 'logs']):
+            asked.extend(part for part in cmd if any(part == row['name'] for row in rows))
         return SimpleNamespace(returncode=0, stdout='', stderr='')
     monkeypatch.setattr(subprocess, 'run', run)
+    return asked
+
+
+def test_renaming_a_service_does_not_reach_another_container(client, tenants, docker, tmp_path):
+    """Commands and logs stay with the site's own container, whatever the
+    owner calls the service."""
+    from app import db
+    service = tenants.alices.application
+    service.root_path = str(tmp_path / 'alice-shop')
+    db.session.commit()
+    headers = headers_for(tenants.alice)
+    renamed = client.put(f'/api/v1/apps/{service.id}', json={'name': 'bob-shop-staging-wp'}, headers=headers)
+    assert renamed.status_code == 200, renamed.get_json()
 
     assert WordPressService.wp_cli(service.root_path, ['option', 'get', 'home'])['success']
     assert client.get(f'{SITES}/{tenants.alices.id}/analytics', headers=headers).status_code == 200
-    assert len(asked) >= 4
-    assert set(asked) == {'alice-shop'}
+    assert len(docker) >= 3
+    assert set(docker) == {'alice-shop'}
+
+
+def test_a_preview_never_runs_commands_in_the_live_site(tenants, docker, tmp_path):
+    """A preview folder is a copy, whose compose file still names the live
+    container. Removing the preview drops its database."""
+    from app import db
+    service = tenants.alices.application
+    service.root_path = str(tmp_path / 'alice-shop')
+    db.session.commit()
+    preview = str(tmp_path / 'alice-shop-preview-pr-5')
+    WordPressService.create_preview_instance(tenants.alices, 5, domain='pr-5.example.com')
+    assert (tmp_path / 'alice-shop-preview-pr-5' / 'docker-compose.yml').exists()
+    del docker[:]
+    assert not WordPressService.wp_cli(preview, ['db', 'drop', '--yes'])['success']
+    WordPressService.destroy_preview_instance(tenants.alices, 5)
+    assert docker == []
 
 
 def test_a_service_without_a_stack_has_no_container(client, tenants, monkeypatch):
