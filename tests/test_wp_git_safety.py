@@ -18,6 +18,7 @@ def _wp_plugin(app):
 # ----------------------------------------------------------------------------
 import os
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -121,3 +122,20 @@ def test_git_stays_in_the_sites_folder(call, client, site, git, tmp_path):
         assert not service_call(site.id)['success']
     assert (other / '.git').is_dir()
     assert [cmd for cmd, kwargs in git if kwargs.get('cwd')] == []
+
+
+def test_the_plugin_library_checks_its_source(git, monkeypatch, tmp_path):
+    module = _EXT['wordpress_plugin_library_service']
+    service = module.WordPressPluginLibraryService
+    dest = str(tmp_path / 'forms')
+
+    def plugin(url, branch='main'):
+        return SimpleNamespace(source_url=url, branch=branch, connection_id=None)
+    for bad in (plugin('acme/forms', '--upload-pack=x'), plugin('git@--proxy')):
+        with pytest.raises(module.PluginLibraryError):
+            service._sync_github(bad, dest, None)
+    assert git == []
+
+    service._sync_github(plugin('acme/forms'), dest, None)
+    (cmd, _), = git
+    assert cmd[-3:] == ['--', 'https://github.com/acme/forms.git', dest]
