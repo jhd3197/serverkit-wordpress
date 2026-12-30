@@ -21,6 +21,7 @@ from app import db
 from app.models.application import Application
 from app.models.wordpress_site import WordPressSite, DatabaseSnapshot, SyncJob
 from app.services.db_sync_service import DatabaseSyncService
+from . import guards
 from .wordpress_service import WordPressService
 from app.services.database_service import DatabaseService
 
@@ -53,6 +54,11 @@ class WordPressEnvService:
         Returns:
             Dict with success status and environment info
         """
+        try:
+            config = guards.environment_config(config)
+        except ValueError as e:
+            return {'success': False, 'error': str(e)}
+
         # Delegate to pipeline service for Docker-isolated environments
         if config.get('isolated'):
             from app.services.environment_pipeline_service import EnvironmentPipelineService

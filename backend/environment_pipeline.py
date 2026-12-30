@@ -158,6 +158,11 @@ def create_environment(prod_id):
     if env_type not in ('development', 'staging', 'multidev'):
         return jsonify({'error': 'Invalid environment type. Must be development, staging, or multidev.'}), 400
 
+    try:
+        config = guards.environment_config(data)
+    except ValueError as e:
+        return jsonify({'error': str(e)}), 400
+
     # Emit WebSocket event for operation start
     _emit_pipeline_event(prod_id, 'environment_creating', {
         'type': env_type,
@@ -170,7 +175,7 @@ def create_environment(prod_id):
     result = EnvironmentPipelineService.create_project_environment(
         production_site_id=prod_id,
         env_type=env_type,
-        config=data,
+        config=config,
         user_id=user_id,
         progress_callback=progress_callback
     )
@@ -1236,14 +1241,19 @@ def update_resource_limits(prod_id, env_id):
     if not compose_path:
         return jsonify({'error': 'No Docker compose configuration found'}), 400
 
+    try:
+        limits = guards.resource_limits(data)
+    except ValueError as e:
+        return jsonify({'error': str(e)}), 400
+
     import json as json_lib
-    result = EnvironmentDockerService.update_resource_limits(compose_path, data)
+    result = EnvironmentDockerService.update_resource_limits(compose_path, limits)
 
     if result.get('success'):
-        env_site.resource_limits = json_lib.dumps(data)
+        env_site.resource_limits = json_lib.dumps(limits)
         db.session.commit()
         _emit_pipeline_event(prod_id, 'environment_restarted', {'env_id': env_id, 'reason': 'resource_limits_updated'})
-        return jsonify({'success': True, 'message': 'Resource limits updated, containers restarted', 'limits': data})
+        return jsonify({'success': True, 'message': 'Resource limits updated, containers restarted', 'limits': limits})
     else:
         return jsonify(result), 500
 
