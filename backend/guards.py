@@ -16,6 +16,9 @@ from app.utils.domain import is_ip_address
 _HOSTNAME_RE = re.compile(
     r'(?=.{1,253}\Z)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+')
 
+# One field of an htpasswd line: no colon and no line break.
+USERNAME_RE = re.compile(r'[A-Za-z0-9._@-]{1,64}')
+
 
 def creation_error(user, workspace=None):
     """Why ``user`` may not create a site or environment, or ``None``.

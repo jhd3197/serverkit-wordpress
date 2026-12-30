@@ -236,3 +236,21 @@ def test_attaching_a_domain_keeps_the_sites_own_and_refuses_others(app, owner, s
 
     assert attach('alice.example.com')['success']
     assert records == ['alice.example.com']
+
+
+@pytest.mark.parametrize('username', ['a:b', 'root:$1$x$y\nadmin', '', 'a' * 65, 7, None])
+def test_a_basic_auth_name_is_one_field(client, owner, site, monkeypatch, username):
+    from app import db
+    from app.services.environment_domain_service import EnvironmentDomainService
+    written = []
+    monkeypatch.setattr(EnvironmentDomainService, 'enable_basic_auth', classmethod(
+        lambda cls, *args: written.append(args[1]) or {'success': True, 'password_hash': 'x'}))
+    site.container_prefix = 'alice-shop'
+    db.session.commit()
+    url = f'{PROJECTS}/{site.id}/environments/{site.id}/auth'
+
+    assert client.post(url, json={'username': username}, headers=headers_for(owner)).status_code == 400
+    assert written == []
+    assert client.post(url, json={'username': 'dev@acme.io'}, headers=headers_for(owner)).status_code == 200
+    assert client.post(url, json={}, headers=headers_for(owner)).status_code == 200
+    assert written == ['dev@acme.io', 'admin']

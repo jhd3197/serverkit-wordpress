@@ -1288,6 +1288,8 @@ def enable_basic_auth(prod_id, env_id):
     import string
 
     username = data.get('username', 'admin')
+    if not isinstance(username, str) or not guards.USERNAME_RE.fullmatch(username):
+        return jsonify({'error': 'A username may hold letters, digits and . _ @ - only'}), 400
     password = ''.join(secrets.choice(string.ascii_letters + string.digits) for _ in range(16))
 
     # Determine site_name for Nginx config
