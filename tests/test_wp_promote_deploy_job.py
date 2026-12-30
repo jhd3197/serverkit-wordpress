@@ -24,6 +24,10 @@ _wp_support.load_ext()
 @_pytest.fixture(autouse=True)
 def _wp_plugin(app):
     """Mount the extension (row + blueprints + core hooks) on the test app."""
+    # The panel shares its Flask app across tests. Keep the in-memory
+    # request count isolated just like the per-test database.
+    from app import limiter
+    limiter.reset()
     _wp_support.ensure_plugin(app)
 # ----------------------------------------------------------------------------
 
@@ -94,6 +98,31 @@ def _promote(client, auth_headers, sites, promotion_type='code', config=None):
 
 
 class TestEndpoint:
+    def test_history_reports_each_recoverable_scope(
+            self, client, auth_headers, sites, pipeline_module, monkeypatch, tmp_path):
+        from datetime import datetime
+        from app.services import promotion_files
+        from app.services.db_sync_service import DatabaseSyncService
+
+        monkeypatch.setattr(DatabaseSyncService, 'SNAPSHOT_DIR', str(tmp_path / 'backups'))
+        for kind in ('database', 'code'):
+            job = PromotionJob(
+                source_site_id=sites['staging'], target_site_id=sites['prod'],
+                promotion_type=kind, status='failed', started_at=datetime.utcnow(),
+            )
+            db.session.add(job)
+            db.session.flush()
+            if kind == 'code':
+                promotion_files.capture_files(job, tmp_path, ['wp-content/plugins/'])
+        db.session.commit()
+        response = client.get(
+            f'/api/v1/wordpress/pipelines/{sites["prod"]}/promotions', headers=auth_headers)
+        assert response.status_code == 200
+        rows = response.get_json()['promotions']
+        assert {row['promotion_type']: row['rollback_scope'] for row in rows} == {
+            'code': 'code', 'database': None,
+        }
+
     def test_promote_queues_a_deployment_and_returns_its_id(
             self, app, client, auth_headers, sites, pipeline_module, monkeypatch):
         calls = []

@@ -37,6 +37,52 @@ def site(tmp_path, monkeypatch):
     return tmp_path, compose, config, calls, service
 
 
+def _select_ols(site):
+    path, compose, config, calls, service = site
+    config['services']['wordpress'].update(
+        image='serverkit-wp-ols:sample',
+        build={'context': '.', 'dockerfile': 'Dockerfile.serverkit-ols'},
+    )
+    compose.write_text(yaml.safe_dump(config))
+    return path, compose, config, calls, service
+
+
+def test_ols_repair_preserves_runtime_and_cannot_downgrade(site, monkeypatch):
+    path, compose, original, calls, service = _select_ols(site)
+    assert runtime.is_ols(path)
+    assert not runtime.repair_runtime(service, str(path), '8.2')['success']
+    assert not calls
+    run = runtime.DockerService.run
+    contexts = []
+
+    def capture_build(args, **kwargs):
+        if args[0] == 'build':
+            root = Path(args[-1])
+            contexts.append({f.name: f.read_text() for f in root.iterdir()})
+        return run(args, **kwargs)
+
+    monkeypatch.setattr(runtime.DockerService, 'run', capture_build)
+    repaired = runtime.repair_runtime(service, str(path), '8.3')
+    assert repaired['success'], repaired
+    assert 'FROM litespeedtech/openlitespeed:' in contexts[0]['Dockerfile']
+    assert '${VERSION}' not in contexts[0]['Dockerfile']
+    assert runtime.MINIMUM_PHP['8.3'] in contexts[0]['Dockerfile']
+    assert 'docRoot /var/www/html/' in contexts[0]['wordpress.conf']
+    assert runtime.is_ols(path)
+    config = yaml.safe_load(compose.read_text())
+    assert config['services']['db'] == original['services']['db']
+    assert config['services']['wordpress']['volumes'] == ['html:/var/www/html']
+
+
+def test_failed_ols_repair_rolls_back_to_ols(site):
+    path, compose, _, calls, service = _select_ols(site)
+    service._wait_for_wp_ready = lambda p: False
+    result = runtime.repair_runtime(service, str(path), '8.3')
+    assert result['rollback_succeeded'] and not result['success']
+    assert runtime.is_ols(path)
+    assert 'serverkit-wp-ols:recovery-' in compose.read_text()
+
+
 def test_same_branch_update_builds_first_and_preserves_data(site):
     path, compose, original, calls, service = site
     result = runtime.repair_runtime(service, str(path), '8.3')

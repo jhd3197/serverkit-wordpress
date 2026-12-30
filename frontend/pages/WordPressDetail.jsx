@@ -446,7 +446,7 @@ const WordPressDetail = () => {
                     {activeTab === 'overview' && <OverviewTab site={site} onUpdate={loadSite} />}
                     {activeTab === 'environments' && <EnvironmentsTab siteId={site.id} site={site} onUpdate={loadSite} />}
                     {activeTab === 'database' && <DatabaseTab siteId={site.id} site={site} />}
-                    {activeTab === 'plugins' && <PluginsTab siteId={site.id} />}
+                    {activeTab === 'plugins' && <PluginsTab key={site.id} siteId={site.id} />}
                     {activeTab === 'themes' && <ThemesTab siteId={site.id} />}
                     {activeTab === 'git' && <GitTab siteId={site.id} site={site} onUpdate={loadSite} />}
                     {activeTab === 'backups' && <BackupsTab siteId={site.id} site={site} />}

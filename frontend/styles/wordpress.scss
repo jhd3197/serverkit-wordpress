@@ -2803,6 +2803,32 @@
 
 // Plugin / Theme card grids (WP detail — replace the dense asset tables)
 .wp-detail-page {
+    .wp-enrollment {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: $space-3;
+        padding: $space-4;
+        margin-bottom: $space-4;
+        background: var(--surface);
+        border: 1px solid var(--border-soft);
+        border-radius: var(--radius);
+
+        &__body {
+            flex: 1 1 320px;
+            min-width: 0;
+            h4 { margin: 0; font-size: 14px; }
+            p { margin: $space-2 0; font-size: 13px; color: var(--text-dim); }
+            a { color: var(--accent-bright); font-size: 13px; }
+        }
+
+        &__actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: $space-2;
+        }
+    }
+
     .wp-asset-grid {
         display: grid;
         grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
