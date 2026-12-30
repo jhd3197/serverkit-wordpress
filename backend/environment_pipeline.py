@@ -17,6 +17,7 @@ from flask import Blueprint, request, jsonify
 from flask_jwt_extended import jwt_required, get_jwt_identity
 
 from app import db, limiter
+from app.middleware.rbac import get_current_user
 from app.plugins_sdk import deploys
 from app.models.application import Application
 from app.models.wordpress_site import WordPressSite
@@ -25,6 +26,7 @@ from app.models.promotion_job import PromotionJob
 from app.models.sanitization_profile import SanitizationProfile
 from app.services.environment_pipeline_service import EnvironmentPipelineService
 from app.services.environment_docker_service import EnvironmentDockerService
+from . import guards
 from .git_wordpress_service import GitWordPressService
 
 environment_pipeline_bp = Blueprint('environment_pipeline', __name__)
@@ -148,9 +150,18 @@ def create_environment(prod_id):
     if error:
         return error
 
+    denied = guards.creation_error(get_current_user(), request.headers.get('X-Workspace-Id'))
+    if denied:
+        return jsonify({'error': denied}), 403
+
     env_type = data.get('type', 'development')
     if env_type not in ('development', 'staging', 'multidev'):
         return jsonify({'error': 'Invalid environment type. Must be development, staging, or multidev.'}), 400
+
+    try:
+        config = guards.environment_config(site, env_type, data)
+    except ValueError as e:
+        return jsonify({'error': str(e)}), 400
 
     # Emit WebSocket event for operation start
     _emit_pipeline_event(prod_id, 'environment_creating', {
@@ -164,7 +175,7 @@ def create_environment(prod_id):
     result = EnvironmentPipelineService.create_project_environment(
         production_site_id=prod_id,
         env_type=env_type,
-        config=data,
+        config=config,
         user_id=user_id,
         progress_callback=progress_callback
     )
@@ -1235,14 +1246,19 @@ def update_resource_limits(prod_id, env_id):
     if not compose_path:
         return jsonify({'error': 'No Docker compose configuration found'}), 400
 
+    try:
+        limits = guards.resource_limits(data)
+    except ValueError as e:
+        return jsonify({'error': str(e)}), 400
+
     import json as json_lib
-    result = EnvironmentDockerService.update_resource_limits(compose_path, data)
+    result = EnvironmentDockerService.update_resource_limits(compose_path, limits)
 
     if result.get('success'):
-        env_site.resource_limits = json_lib.dumps(data)
+        env_site.resource_limits = json_lib.dumps(limits)
         db.session.commit()
         _emit_pipeline_event(prod_id, 'environment_restarted', {'env_id': env_id, 'reason': 'resource_limits_updated'})
-        return jsonify({'success': True, 'message': 'Resource limits updated, containers restarted', 'limits': data})
+        return jsonify({'success': True, 'message': 'Resource limits updated, containers restarted', 'limits': limits})
     else:
         return jsonify(result), 500
 
@@ -1277,6 +1293,8 @@ def enable_basic_auth(prod_id, env_id):
     import string
 
     username = data.get('username', 'admin')
+    if not isinstance(username, str) or not guards.USERNAME_RE.fullmatch(username):
+        return jsonify({'error': 'A username may hold letters, digits and . _ @ - only'}), 400
     password = ''.join(secrets.choice(string.ascii_letters + string.digits) for _ in range(16))
 
     # Determine site_name for Nginx config

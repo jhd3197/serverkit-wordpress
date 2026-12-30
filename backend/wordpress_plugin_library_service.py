@@ -27,7 +27,9 @@ from typing import Dict, List, Optional
 from app import db, paths
 from app.models.wordpress_custom_plugin import WordPressCustomPlugin, WordPressSitePlugin
 from app.models.wordpress_site import WordPressSite
+from .site_files import inside
 from .wordpress_service import WordPressService
+from app.utils.git_security import git_argv, git_env, validate_ref_name, validate_repo_url
 from app.utils.system import run_privileged
 
 # Slug rule: lowercase letters, digits, single dashes (a wp-content/plugins dir name).
@@ -182,31 +184,34 @@ class WordPressPluginLibraryService:
     def _sync_github(cls, plugin: WordPressCustomPlugin, dest: str, user_id: Optional[int]):
         url = cls._github_clone_url(plugin, user_id)
         branch = plugin.branch or 'main'
+        invalid = validate_repo_url(url) or validate_ref_name(branch)
+        if invalid:
+            raise PluginLibraryError(invalid)
         git_dir = os.path.join(dest, '.git')
 
         if os.path.isdir(git_dir):
             # Existing clone → fetch + hard reset to the tracked branch/tag.
-            subprocess.run(['git', '-C', dest, 'remote', 'set-url', 'origin', url],
-                           capture_output=True, text=True, timeout=30)
-            fetch = subprocess.run(['git', '-C', dest, 'fetch', '--depth', '1', 'origin', branch],
-                                   capture_output=True, text=True, timeout=180)
+            subprocess.run(git_argv('-C', dest, 'remote', 'set-url', 'origin', url),
+                           capture_output=True, text=True, timeout=30, env=git_env())
+            fetch = subprocess.run(git_argv('-C', dest, 'fetch', '--depth', '1', 'origin', branch),
+                                   capture_output=True, text=True, timeout=180, env=git_env())
             if fetch.returncode != 0:
                 raise PluginLibraryError(f'git fetch failed: {fetch.stderr.strip()}')
-            reset = subprocess.run(['git', '-C', dest, 'reset', '--hard', 'FETCH_HEAD'],
-                                   capture_output=True, text=True, timeout=60)
+            reset = subprocess.run(git_argv('-C', dest, 'reset', '--hard', 'FETCH_HEAD'),
+                                   capture_output=True, text=True, timeout=60, env=git_env())
             if reset.returncode != 0:
                 raise PluginLibraryError(f'git reset failed: {reset.stderr.strip()}')
         else:
             if os.path.exists(dest):
                 shutil.rmtree(dest, ignore_errors=True)
             clone = subprocess.run(
-                ['git', 'clone', '--depth', '1', '--branch', branch, url, dest],
-                capture_output=True, text=True, timeout=300)
+                git_argv('clone', '--depth', '1', '--branch', branch, '--', url, dest),
+                capture_output=True, text=True, timeout=300, env=git_env())
             if clone.returncode != 0:
                 # Retry without --branch (repo default branch / tag mismatch)
                 shutil.rmtree(dest, ignore_errors=True)
-                clone = subprocess.run(['git', 'clone', '--depth', '1', url, dest],
-                                       capture_output=True, text=True, timeout=300)
+                clone = subprocess.run(git_argv('clone', '--depth', '1', '--', url, dest),
+                                       capture_output=True, text=True, timeout=300, env=git_env())
                 if clone.returncode != 0:
                     raise PluginLibraryError(f'git clone failed: {clone.stderr.strip()}')
 
@@ -337,10 +342,14 @@ class WordPressPluginLibraryService:
         if not os.path.isdir(cache):
             raise PluginLibraryError('Plugin is not synced yet — sync it first')
 
-        target = os.path.join(cls._site_root(site), 'wp-content', 'plugins', plugin.slug)
+        try:
+            folder = inside(cls._site_root(site), 'wp-content', 'plugins')
+        except ValueError as e:
+            raise PluginLibraryError(str(e))
+        target = os.path.join(folder, plugin.slug)
         # Fresh copy: remove any prior version, then copy the cache (minus .git).
         run_privileged(['rm', '-rf', target])
-        run_privileged(['mkdir', '-p', os.path.dirname(target)])
+        run_privileged(['mkdir', '-p', folder])
         run_privileged(['cp', '-a', cache, target])
         git_dir = os.path.join(target, '.git')
         if os.path.exists(git_dir):

@@ -12,7 +12,7 @@ from app.middleware.rbac import admin_required, auth_required, get_current_user
 from app.models import User, Application, WordPressSite
 from app.services.resource_grant_service import ResourceGrantService
 from .wordpress_service import WordPressService
-from . import wp_multisite_service
+from . import guards, wp_multisite_service, wp_stack_backup
 from app import db
 
 wordpress_bp = Blueprint('wordpress', __name__)
@@ -72,12 +72,21 @@ def _guard_sealed_app(site_or_app_id, write=False):
     return app, None
 
 
+def _refuse_read_only():
+    """A 403 response when the caller may not create sites, else ``None``."""
+    error = guards.creation_error(
+        get_current_user(),
+        request.headers.get('X-Workspace-Id') or request.args.get('workspace_id'))
+    return (jsonify({'error': error}), 403) if error else None
+
+
 # ==================== WORDPRESS SITES HUB ENDPOINTS ====================
 
 @wordpress_bp.route('/sites', methods=['GET'])
 @jwt_required()
 def list_sites():
-    """List all WordPress sites (production sites with environment counts).
+    """List the WordPress sites the caller may open (production sites with
+    environment counts).
 
     Workspace-aware (#33): filters to the active workspace when one is supplied
     (X-Workspace-Id / ?workspace_id), via the site's parent application."""
@@ -85,7 +94,7 @@ def list_sites():
     user = User.query.get(get_jwt_identity())
     ws_id = WorkspaceService.resolve_workspace_id(
         user, request.headers.get('X-Workspace-Id') or request.args.get('workspace_id'))
-    result = WordPressService.get_sites(workspace_id=ws_id)
+    result = WordPressService.get_sites(user, workspace_id=ws_id)
     return jsonify(result), 200
 
 
@@ -93,6 +102,9 @@ def list_sites():
 @jwt_required()
 def create_site():
     """Create a new WordPress site via Docker."""
+    denied = _refuse_read_only()
+    if denied:
+        return denied
     data = request.get_json() or {}
     name = data.get('name')
     admin_email = data.get('adminEmail', '')
@@ -139,6 +151,9 @@ def import_site():
     wp-content/full-site .zip (multipart)."""
     import os
     import tempfile
+    denied = _refuse_read_only()
+    if denied:
+        return denied
     name = request.form.get('name')
     admin_email = request.form.get('adminEmail', '')
     old_url = request.form.get('oldUrl', '').strip()
@@ -218,6 +233,7 @@ def get_site(site_id):
 def clone_site(site_id):
     """Clone a site into a new INDEPENDENT top-level site with fresh admin creds."""
     _, err = _guard_sealed_app(site_id, write=True)
+    err = err or _refuse_read_only()
     if err:
         return err
     data = request.get_json() or {}
@@ -324,6 +340,7 @@ def list_environments(site_id):
 def create_environment(site_id):
     """Create a staging or development environment."""
     _, err = _guard_sealed_app(site_id, write=True)
+    err = err or _refuse_read_only()
     if err:
         return err
     data = request.get_json() or {}
@@ -347,7 +364,7 @@ def delete_environment(site_id, env_id):
     _, err = _guard_sealed_app(site_id, write=True)
     if err:
         return err
-    result = WordPressService.delete_environment(env_id)
+    result = WordPressService.delete_environment(env_id, production_site_id=site_id)
     if result.get('success'):
         return jsonify(result), 200
     return jsonify(result), 400
@@ -572,8 +589,9 @@ def get_site_status_page(app_id):
     if wp_site:
         comp = StatusComponent.query.filter_by(wordpress_site_id=wp_site.id).first()
         component = comp.to_dict() if comp else None
+    # Only an admin can attach the site, and pages of other people may be private.
     pages = [{'id': p.id, 'name': p.name, 'slug': p.slug}
-             for p in StatusPage.query.order_by(StatusPage.name).all()]
+             for p in StatusPage.query.order_by(StatusPage.name).all()] if user.is_admin else []
     return jsonify({
         'health_status': wp_site.health_status if wp_site else None,
         'last_health_check': (wp_site.last_health_check.isoformat()
@@ -653,9 +671,10 @@ def get_site_analytics(app_id):
         return jsonify({'error': 'Application not found'}), 404
     if not ResourceGrantService.can_access_app(user, app):
         return jsonify({'error': 'Access denied'}), 403
-    result = WpAnalyticsService.get_traffic(app.name, request.args.get('hours', 24))
+    container = wp_stack_backup.wordpress_container(app.root_path)
+    result = WpAnalyticsService.get_traffic(container, request.args.get('hours', 24))
     # PHP fatals/warnings from the WP_DEBUG log (#25 fatals; populated by #30's toggle).
-    result['php_errors'] = WpAnalyticsService.get_php_errors(app.name)
+    result['php_errors'] = WpAnalyticsService.get_php_errors(container)
     return jsonify(result), 200
 
 
@@ -1293,9 +1312,10 @@ def list_backups(app_id):
     if not ResourceGrantService.can_access_app(user, app):
         return jsonify({'error': 'Access denied'}), 403
 
-    import os
-    site_name = os.path.basename(app.root_path)
-    backups = WordPressService.list_backups(site_name)
+    backups = WordPressService.list_backups(app.root_path)
+    if not user.is_admin:
+        for backup in backups:
+            backup.pop('path')
     return jsonify({'backups': backups}), 200
 
 
@@ -1312,6 +1332,9 @@ def restore_backup(app_id):
 
     if not data or 'backup_name' not in data:
         return jsonify({'error': 'backup_name is required'}), 400
+
+    if not WordPressService.is_backup_of(data['backup_name'], app.root_path):
+        return jsonify({'error': 'This site has no such backup'}), 404
 
     result = WordPressService.restore_backup(data['backup_name'], app.root_path)
     return jsonify(result), 200 if result['success'] else 400
@@ -1657,12 +1680,31 @@ def _resolve_wp_site(site_or_app_id):
     return WordPressSite.query.filter_by(application_id=site_or_app_id).first()
 
 
+def _public_plugin(plugin):
+    """A library plugin as people who are not administrators see it: without
+    where it comes from (a private repository or a folder on the server), or
+    what went wrong there."""
+    hidden = ('source_url', 'connection_id')
+    plugin = {key: value for key, value in plugin.items() if key not in hidden}
+    if plugin.get('sync_error'):
+        plugin['sync_error'] = 'Sync failed'
+    return plugin
+
+
+def _may_open_site(user, site_id):
+    site = WordPressSite.query.get(site_id)
+    return bool(site and site.application and ResourceGrantService.can_access_app(user, site.application))
+
+
 @wordpress_bp.route('/plugins/library', methods=['GET'])
 @jwt_required()
 def list_library_plugins():
     """List all plugins in the global library."""
     from .wordpress_plugin_library_service import WordPressPluginLibraryService
-    return jsonify({'plugins': WordPressPluginLibraryService.list_plugins()}), 200
+    plugins = WordPressPluginLibraryService.list_plugins()
+    if not get_current_user().is_admin:
+        plugins = [_public_plugin(plugin) for plugin in plugins]
+    return jsonify({'plugins': plugins}), 200
 
 
 @wordpress_bp.route('/plugins/library', methods=['POST'])
@@ -1688,6 +1730,11 @@ def get_library_plugin(plugin_id):
     data = WordPressPluginLibraryService.get_plugin(plugin_id)
     if not data:
         return jsonify({'error': 'Plugin not found'}), 404
+    user = get_current_user()
+    if not user.is_admin:
+        data = _public_plugin(data)
+        data['installations'] = [inst for inst in data['installations']
+                                 if _may_open_site(user, inst['wordpress_site_id'])]
     return jsonify(data), 200
 
 

@@ -97,6 +97,31 @@ def stack_services(path):
             'wordpress_image': str((services.get(wordpress) or {}).get('image') or '')}
 
 
+def find_wordpress_container(path):
+    """The WordPress container started from ``path`` (``name``, ``state``, ...),
+    or ``None``.
+
+    Docker is asked which container was started from this very folder. A name
+    proves nothing: an owner can rename their service to another tenant's
+    container, and the folder of a pull request preview is a copy whose compose
+    file names the live site's container."""
+    stack = stack_services(path)
+    if not stack or not stack['wordpress']:
+        return None
+    from app.services.docker_service import DockerService
+    folder = os.path.realpath(path)
+    for container in DockerService.list_compose_containers(all_containers=True):
+        if (container['service'] == stack['wordpress'] and container['working_dir']
+                and os.path.realpath(container['working_dir']) == folder):
+            return container
+    return None
+
+
+def wordpress_container(path):
+    """Name of the site's own WordPress container, or ``None``."""
+    return (find_wordpress_container(path) or {}).get('name')
+
+
 def _compose(path):
     from app.services.docker_service import DockerService
     return DockerService._compose_cmd_with_overlay(path)

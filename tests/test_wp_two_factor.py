@@ -55,6 +55,8 @@ def test_admin_check_only_returns_aggregate(
 def test_missing_wp_cli_is_never_installed(managed_site, tmp_path, monkeypatch, docker):
     if docker:
         (tmp_path / 'docker-compose.yml').touch()
+        stack = _wp_support.load_ext()['wp_stack_backup']
+        monkeypatch.setattr(stack, 'wordpress_container', lambda path: 'shop')
     install = Mock()
     run = Mock(return_value=Mock(returncode=1))
     monkeypatch.setattr(service, 'is_wp_cli_installed', lambda: False)

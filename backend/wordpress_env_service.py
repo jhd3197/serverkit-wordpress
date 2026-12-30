@@ -21,6 +21,9 @@ from app import db
 from app.models.application import Application
 from app.models.wordpress_site import WordPressSite, DatabaseSnapshot, SyncJob
 from app.services.db_sync_service import DatabaseSyncService
+from app.utils.system import run_privileged
+from . import guards
+from .site_files import inside
 from .wordpress_service import WordPressService
 from app.services.database_service import DatabaseService
 
@@ -53,6 +56,15 @@ class WordPressEnvService:
         Returns:
             Dict with success status and environment info
         """
+        prod_site = WordPressSite.query.get(production_site_id)
+        if not prod_site:
+            return {'success': False, 'error': 'Production site not found'}
+
+        try:
+            config = guards.environment_config(prod_site, env_type, config)
+        except ValueError as e:
+            return {'success': False, 'error': str(e)}
+
         # Delegate to pipeline service for Docker-isolated environments
         if config.get('isolated'):
             from app.services.environment_pipeline_service import EnvironmentPipelineService
@@ -66,11 +78,6 @@ class WordPressEnvService:
         # Validate environment type
         if env_type not in ['development', 'staging']:
             return {'success': False, 'error': 'Invalid environment type. Must be development or staging.'}
-
-        # Get production site
-        prod_site = WordPressSite.query.get(production_site_id)
-        if not prod_site:
-            return {'success': False, 'error': 'Production site not found'}
 
         if not prod_site.is_production:
             return {'success': False, 'error': 'Source site is not a production site'}
@@ -93,18 +100,17 @@ class WordPressEnvService:
             prod_path = prod_app.root_path
             base_path = os.path.dirname(prod_path)
             env_path = os.path.join(base_path, f"{os.path.basename(prod_path)}_{env_type}")
+            # The copy replaces what is there, so never pick another service's folder.
+            if Application.query.filter(db.or_(
+                    Application.root_path == env_path,
+                    Application.root_path.startswith(env_path + os.sep, autoescape=True))).first():
+                env_path = f'{env_path}_{short_id}'
 
             # Step 1: Clone the database if requested
             if config.get('clone_db', True):
                 # First create a snapshot
-                snapshot_result = DatabaseSyncService.create_snapshot(
-                    db_name=prod_site.db_name,
-                    name=f"pre_env_create_{env_type}",
-                    tag=f"env-create-{env_type}",
-                    host=prod_site.db_host,
-                    user=prod_site.db_user,
-                    password=cls._get_db_password(prod_site)
-                )
+                snapshot_result = cls.snapshot_site(
+                    prod_site, f"pre_env_create_{env_type}", tag=f"env-create-{env_type}")
 
                 if not snapshot_result['success']:
                     return {'success': False, 'error': f"Failed to create snapshot: {snapshot_result.get('error')}"}
@@ -228,6 +234,37 @@ class WordPressEnvService:
             return {'success': False, 'error': str(e)}
 
     @classmethod
+    def snapshot_site(cls, site: WordPressSite, name: str, **options) -> Dict:
+        """Dump the site's database into a file no other site can share.
+
+        The panel names the file after ``name`` alone, so two sites with a
+        snapshot called "before update" would write to the same file, and
+        restoring one would load the other's data."""
+        name = str(name)[:80]
+        result = DatabaseSyncService.create_snapshot(
+            db_name=site.db_name,
+            name=f'{name}_{site.id}_{secrets.token_hex(6)}',
+            host=site.db_host,
+            user=site.db_user,
+            password=cls._get_db_password(site),
+            **options
+        )
+        if result.get('success'):
+            result['snapshot']['name'] = name
+        return result
+
+    @staticmethod
+    def snapshot_file_changed(snapshot: DatabaseSnapshot) -> bool:
+        """Whether the snapshot's file was written again after it was taken.
+
+        Before every file got its own name, another site's snapshot could
+        replace it. The size kept with the row tells the two apart."""
+        try:
+            return bool(snapshot.size_bytes) and os.path.getsize(snapshot.file_path) != snapshot.size_bytes
+        except OSError:
+            return False
+
+    @classmethod
     def sync_environment(cls, env_site_id: int, options: Dict = None) -> Dict:
         """
         Sync an environment from its production source.
@@ -271,14 +308,8 @@ class WordPressEnvService:
             sync_config.update(options)
 
             # Create snapshot before sync
-            snapshot_result = DatabaseSyncService.create_snapshot(
-                db_name=env_site.db_name,
-                name=f"pre_sync_{datetime.now().strftime('%Y%m%d_%H%M%S')}",
-                tag='pre-sync',
-                host=env_site.db_host,
-                user=env_site.db_user,
-                password=cls._get_db_password(env_site)
-            )
+            snapshot_result = cls.snapshot_site(
+                env_site, f"pre_sync_{datetime.now().strftime('%Y%m%d_%H%M%S')}", tag='pre-sync')
 
             # Clone production to environment
             clone_options = {
@@ -433,11 +464,12 @@ class WordPressEnvService:
             if os.path.exists(target_path):
                 shutil.rmtree(target_path)
 
-            shutil.copytree(source_path, target_path)
+            # Links stay links. Following them would copy whatever file on the
+            # host the site has linked to into a folder it can read.
+            shutil.copytree(source_path, target_path, symlinks=True)
 
             # Set permissions
-            import subprocess
-            subprocess.run(['sudo', 'chown', '-R', 'www-data:www-data', target_path], capture_output=True)
+            run_privileged(['chown', '-R', 'www-data:www-data', target_path])
 
             return {'success': True}
 
@@ -448,12 +480,11 @@ class WordPressEnvService:
     def _update_wp_config(cls, wp_path: str, db_name: str = None,
                           db_prefix: str = None, site_url: str = None) -> Dict:
         """Update wp-config.php for the new environment."""
-        config_path = os.path.join(wp_path, 'wp-config.php')
-
-        if not os.path.exists(config_path):
-            return {'success': False, 'error': 'wp-config.php not found'}
-
         try:
+            config_path = inside(wp_path, 'wp-config.php')
+            if not os.path.exists(config_path):
+                return {'success': False, 'error': 'wp-config.php not found'}
+
             with open(config_path, 'r') as f:
                 content = f.read()
 
@@ -508,12 +539,8 @@ class WordPressEnvService:
         if not site.application or not site.application.root_path:
             return None
 
-        config_path = os.path.join(site.application.root_path, 'wp-config.php')
-        if not os.path.exists(config_path):
-            return None
-
         try:
-            with open(config_path, 'r') as f:
+            with open(inside(site.application.root_path, 'wp-config.php'), 'r') as f:
                 content = f.read()
 
             import re

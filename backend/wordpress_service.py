@@ -1,4 +1,6 @@
+import hashlib
 import os
+import re
 import subprocess
 import secrets
 import string
@@ -12,7 +14,8 @@ from pathlib import Path
 from app import paths
 from app.utils.system import run_privileged, privileged_cmd
 
-from . import php_runtime, wp_stack_backup
+from . import guards, php_runtime, wp_stack_backup
+from .site_files import inside
 
 
 class WordPressService:
@@ -114,16 +117,9 @@ define('WP_AUTO_UPDATE_CORE', 'minor');
     def _wp_cli_docker(cls, path: str, command: List[str], timeout: int = None,
                        *, install_if_missing: bool = True) -> Dict:
         """Execute a WP-CLI command inside a Docker WordPress container."""
-        # Resolve container name from the Application record
-        container_name = None
-        from app.models import Application
-        app = Application.query.filter_by(root_path=path).first()
-        if app:
-            container_name = app.name
-
+        container_name = wp_stack_backup.wordpress_container(path)
         if not container_name:
-            # Fallback: derive from directory name
-            container_name = os.path.basename(path)
+            return {'success': False, 'error': 'No WordPress container found for this site'}
 
         try:
             # Ensure WP-CLI is available inside the container
@@ -577,12 +573,40 @@ define('WP_AUTO_UPDATE_CORE', 'minor');
         result = cls.wp_cli(path, ['theme', 'activate', theme])
         return result
 
+    @staticmethod
+    def _backup_label(path: str) -> str:
+        """What a site's backups are called. The folder name alone is not
+        enough: every staging environment lives in a folder "staging"."""
+        path = os.path.normpath(path)
+        return f'{os.path.basename(path)}+{hashlib.sha256(path.encode()).hexdigest()[:8]}'
+
+    @classmethod
+    def is_backup_of(cls, backup_name: str, path: str) -> bool:
+        """Whether a backup was taken of the site at ``path``."""
+        labels = [cls._backup_label(path)]
+        parent, folder = os.path.split(os.path.normpath(path))
+        # Older backups carry only the folder name, which says nothing for an
+        # environment ("wp-<site>/staging").
+        if not os.path.basename(parent).startswith('wp-'):
+            labels.append(folder)
+        return isinstance(backup_name, str) and any(
+            re.fullmatch(re.escape(label) + r'_\d{8}_\d{6}', backup_name) for label in labels)
+
+    @classmethod
+    def _backup_folder(cls, backup_name: str) -> Optional[str]:
+        """The folder of an existing backup, or None. Only a plain name counts:
+        the folder is read, and deleted, as root."""
+        if (not isinstance(backup_name, str) or not backup_name.strip('.')
+                or not re.fullmatch(r'[\w.+ -]+', backup_name)):
+            return None
+        backup_path = os.path.join(cls.BACKUP_DIR, backup_name)
+        return backup_path if os.path.isdir(backup_path) else None
+
     @classmethod
     def backup_wordpress(cls, path: str, include_db: bool = True) -> Dict:
         """Create a backup of WordPress installation."""
         timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-        site_name = os.path.basename(path)
-        backup_name = f'{site_name}_{timestamp}'
+        backup_name = f'{cls._backup_label(path)}_{timestamp}'
         backup_path = os.path.join(cls.BACKUP_DIR, backup_name)
 
         try:
@@ -690,8 +714,8 @@ define('WP_AUTO_UPDATE_CORE', 'minor');
             path, os.path.join(backup_path, 'html.tar.gz'), stack=stack)
 
     @classmethod
-    def list_backups(cls, site_name: str = None) -> List[Dict]:
-        """List available backups."""
+    def list_backups(cls, path: str = None) -> List[Dict]:
+        """List available backups, or only those of the site at ``path``."""
         backups = []
 
         if not os.path.exists(cls.BACKUP_DIR):
@@ -701,7 +725,7 @@ define('WP_AUTO_UPDATE_CORE', 'minor');
             for name in os.listdir(cls.BACKUP_DIR):
                 backup_path = os.path.join(cls.BACKUP_DIR, name)
                 if os.path.isdir(backup_path):
-                    if site_name and not name.startswith(site_name):
+                    if path and not cls.is_backup_of(name, path):
                         continue
 
                     # Get backup info
@@ -737,9 +761,9 @@ define('WP_AUTO_UPDATE_CORE', 'minor');
     @classmethod
     def restore_backup(cls, backup_name: str, target_path: str) -> Dict:
         """Restore a WordPress backup."""
-        backup_path = os.path.join(cls.BACKUP_DIR, backup_name)
+        backup_path = cls._backup_folder(backup_name)
 
-        if not os.path.exists(backup_path):
+        if not backup_path:
             return {'success': False, 'error': 'Backup not found'}
 
         try:
@@ -798,9 +822,9 @@ define('WP_AUTO_UPDATE_CORE', 'minor');
     @classmethod
     def delete_backup(cls, backup_name: str) -> Dict:
         """Delete a backup."""
-        backup_path = os.path.join(cls.BACKUP_DIR, backup_name)
+        backup_path = cls._backup_folder(backup_name)
 
-        if not os.path.exists(backup_path):
+        if not backup_path:
             return {'success': False, 'error': 'Backup not found'}
 
         try:
@@ -894,7 +918,7 @@ define('WP_AUTO_UPDATE_CORE', 'minor');
             )
 
             # Protect wp-config.php
-            wp_config = os.path.join(path, 'wp-config.php')
+            wp_config = inside(path, 'wp-config.php')
             if os.path.exists(wp_config):
                 run_privileged(['chmod', '600', wp_config])
 
@@ -904,8 +928,6 @@ define('WP_AUTO_UPDATE_CORE', 'minor');
     @classmethod
     def _create_htaccess_security(cls, path: str):
         """Create security rules in .htaccess."""
-        htaccess_path = os.path.join(path, '.htaccess')
-
         security_rules = '''
 # ServerKit Security Rules
 # Protect wp-config.php
@@ -938,6 +960,7 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
 
         try:
             # Read existing htaccess
+            htaccess_path = inside(path, '.htaccess')
             existing = ''
             if os.path.exists(htaccess_path):
                 with open(htaccess_path, 'r') as f:
@@ -1168,6 +1191,12 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
             return f'could not update domain rows: {e}'
 
     @classmethod
+    def _custom_host(cls, domain, app=None) -> str:
+        """The bare, free host in a typed domain or URL; ``ValueError`` if none."""
+        return guards.free_hostname(
+            cls._host_of(cls._normalize_url(domain) or '') or domain, app)
+
+    @classmethod
     def attach_custom_domain(cls, app, domain: str, migrate: bool = True,
                              issue_ssl: bool = False, email: str = None) -> Dict:
         """Point a user-owned domain at a site, end to end.
@@ -1187,9 +1216,10 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
             return {'success': False, 'error': 'Site has no application/root path'}
 
         # Accept a bare host or a full URL; reduce to the host.
-        host = cls._host_of(cls._normalize_url(domain) or '') or (domain or '').strip().lower().rstrip('/')
-        if not host or '.' not in host:
-            return {'success': False, 'error': 'A valid custom domain (e.g. example.com) is required'}
+        try:
+            host = cls._custom_host(domain, app)
+        except ValueError as e:
+            return {'success': False, 'error': str(e)}
 
         # 1) DNS: auto-create the A record, or report what to add manually.
         dns = DNSProviderService.ensure_a_record(host, SiteDomainService.server_ip())
@@ -1880,7 +1910,8 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
         if site.application:
             site_data['name'] = site.application.name
             site_data['port'] = site.application.port
-            running = cls._check_container_running(site.application.name)
+            container = wp_stack_backup.find_wordpress_container(site.application.root_path)
+            running = bool(container) and container['state'] == 'running'
             if running and site.application.status != 'running':
                 site.application.status = 'running'
             elif not running and site.application.status == 'running':
@@ -1900,21 +1931,22 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
         return site_data
 
     @classmethod
-    def get_sites(cls, workspace_id=None) -> Dict:
-        """Get all production WordPress sites with environment counts.
+    def get_sites(cls, user, workspace_id=None) -> Dict:
+        """The production WordPress sites ``user`` may open, with environment counts.
 
-        Workspace scoping (#33): when workspace_id is given, only sites whose
-        Application belongs to that workspace are returned (join-based, since WP
-        sites carry no workspace_id of their own — they inherit their app's). The
-        hub is global today, so with no workspace context this is unchanged.
+        A site carries no owner or workspace of its own; it inherits its
+        Application's. So this narrows by application with the same rule as the
+        panel's service list: an admin sees every site, anyone else their own
+        plus the ones shared with them, and a workspace narrows that further.
         """
         from app.models import WordPressSite, Application
+        from app.services.workspace_service import WorkspaceService
 
-        query = WordPressSite.query.filter_by(is_production=True)
-        if workspace_id is not None:
-            query = query.join(Application, WordPressSite.application_id == Application.id) \
-                         .filter(Application.workspace_id == workspace_id)
-        sites = query.all()
+        query = WordPressSite.query.filter_by(is_production=True) \
+            .join(Application, WordPressSite.application_id == Application.id)
+        sites = WorkspaceService.scope_query(
+            query, Application, user, workspace_id,
+            owner_attr='user_id', grant_resource_type='application').all()
         result = []
 
         for site in sites:
@@ -2013,7 +2045,9 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
             # 3.5) Optionally import wp-content (plugins/themes/uploads) from a zip.
             wp_content_imported = False
             if wp_content_zip_path:
-                wpc = cls._import_wp_content_zip(wp_content_zip_path, wp_site.application.name)
+                wpc = cls._import_wp_content_zip(
+                    wp_content_zip_path,
+                    wp_stack_backup.wordpress_container(wp_site.application.root_path))
                 if wpc.get('success'):
                     wp_content_imported = True
                 else:
@@ -2099,6 +2133,16 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
         if ols and php_version != '8.3':
             return {'success': False, 'error': 'OpenLiteSpeed supports PHP 8.3 only.'}
 
+        # Refuse a name that already serves something before building a stack.
+        site_host = SiteDomainService.subdomain_for(subdomain or safe_name, base=base_domain)
+        try:
+            if site_host:
+                guards.free_hostname(site_host)
+            if domain:
+                cls._custom_host(domain)
+        except ValueError as e:
+            return {'success': False, 'error': str(e)}
+
         try:
             if ols:
                 result = php_runtime.install_ols(safe_name, user_id)
@@ -2131,7 +2175,6 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
             # canonical home/siteurl, so this is what makes the site usable as an
             # actual website. Falls back to localhost when no base domain is set
             # (e.g. an unconfigured production install).
-            site_host = SiteDomainService.subdomain_for(subdomain or safe_name, base=base_domain)
             if site_host:
                 base_used = SiteDomainService.covering_base(site_host)
                 site_url = SiteDomainService.site_url(
@@ -2441,7 +2484,9 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
                 return {'success': False, 'error': f"Database clone failed: {clone_res.get('error')}"}
 
             # 3) Best-effort copy wp-content from source container to the new one.
-            cls._copy_wp_content_between_containers(source.application.name, new_site.application.name)
+            cls._copy_wp_content_between_containers(
+                wp_stack_backup.wordpress_container(source.application.root_path),
+                wp_stack_backup.wordpress_container(new_site.application.root_path))
 
             # 4) Fresh admin: the DB import replaced users with the SOURCE users, so
             #    create a brand-new administrator with a generated password.
@@ -2694,13 +2739,16 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
             return {'success': False, 'error': str(e)}
 
     @classmethod
-    def delete_environment(cls, env_id: int) -> Dict:
-        """Delete a non-production environment."""
+    def delete_environment(cls, env_id: int, production_site_id: int) -> Dict:
+        """Delete a non-production environment of ``production_site_id``.
+
+        The caller was checked against that production site only, so an
+        environment of any other site is reported as missing."""
         from app import db
         from app.models import WordPressSite
 
         env = WordPressSite.query.get(env_id)
-        if not env:
+        if not env or env.production_site_id != production_site_id:
             return {'success': False, 'error': 'Environment not found'}
 
         if env.is_production:
@@ -2731,8 +2779,14 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
             # Remove the reverse-proxy vhost we provisioned so a deleted site
             # doesn't leave dangling nginx config. The Domain rows cascade-delete
             # with the Application (Application.domains is delete-orphan).
+            # Only when it serves nothing but this site: the owner may have
+            # renamed the service after someone else's vhost.
             try:
-                NginxService.delete_site(wp_site.application.name)
+                own = {d.name.lower() for d in wp_site.application.domains}
+                for vhost in NginxService.list_sites():
+                    hosts = {host.lower().removeprefix('*.') for host in vhost['domains']}
+                    if vhost['name'] == wp_site.application.name and hosts and hosts <= own:
+                        NginxService.delete_site(vhost['name'])
             except Exception:
                 pass
             # Remove the per-site brute-force jail too, so a deleted site leaves no
@@ -2745,21 +2799,6 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
             db.session.delete(wp_site.application)
 
         db.session.delete(wp_site)
-
-    @classmethod
-    def _check_container_running(cls, app_name: str) -> bool:
-        """Check if a Docker container is running by app name."""
-        try:
-            import subprocess
-            result = subprocess.run(
-                ['docker', 'ps', '--filter', f'name={app_name}', '--format', '{{.Names}}'],
-                capture_output=True,
-                text=True,
-                timeout=10
-            )
-            return app_name in result.stdout
-        except Exception:
-            return False
 
     # ── PR Preview Environments (best-effort) ─────────────────────────────────
     # Hooks driven by PreviewService when a PR opens/closes against a WordPress
