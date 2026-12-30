@@ -2679,8 +2679,14 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
             # Remove the reverse-proxy vhost we provisioned so a deleted site
             # doesn't leave dangling nginx config. The Domain rows cascade-delete
             # with the Application (Application.domains is delete-orphan).
+            # Only when it serves nothing but this site: the owner may have
+            # renamed the service after someone else's vhost.
             try:
-                NginxService.delete_site(wp_site.application.name)
+                own = {d.name.lower() for d in wp_site.application.domains}
+                for vhost in NginxService.list_sites():
+                    hosts = {host.lower().removeprefix('*.') for host in vhost['domains']}
+                    if vhost['name'] == wp_site.application.name and hosts and hosts <= own:
+                        NginxService.delete_site(vhost['name'])
             except Exception:
                 pass
             # Remove the per-site brute-force jail too, so a deleted site leaves no

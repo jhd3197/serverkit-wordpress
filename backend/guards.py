@@ -3,15 +3,19 @@ import re
 
 from sqlalchemy import func
 
+from app.models.application import Application
 from app.models.application_preview import ApplicationPreview
 from app.models.domain import Domain
 from app.models.exposed_service import ExposedService
+from app.models.wordpress_site import WordPressSite
 from app.services.docker_service import DockerService
 from app.services.environment_domain_service import EnvironmentDomainService
+from app.services.environment_pipeline_service import EnvironmentPipelineService
 from app.services.nginx_service import NginxService
 from app.services.site_domain_service import SiteDomainService
 from app.services.workspace_service import WorkspaceService
 from app.utils.domain import is_ip_address
+from app.utils.git_security import validate_ref_name
 
 _HOSTNAME_RE = re.compile(
     r'(?=.{1,253}\Z)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+')
@@ -89,18 +93,54 @@ def free_hostname(host, app=None):
     return host
 
 
+def _free_environment_name(name):
+    """``name`` for a new environment's service, unless something has it."""
+    name = str(name).strip()
+    if not 0 < len(name) <= 100 or name[0] in '-.' or re.search(r'[/\\\x00-\x1f\x7f]', name):
+        raise ValueError('Enter a name of up to 100 characters without slashes')
+    clash = Application.name_clash_error(name)
+    if clash:
+        raise ValueError(clash)
+    # Removing a service also removes the vhost with its name.
+    if any(site['name'] == name for site in NginxService.list_sites()):
+        raise ValueError(f'The name {name} is already in use on this server')
+    return name
+
+
+def _check_stack_is_free(site, env_type, branch):
+    """Refuse a stack whose folder and containers already belong to another.
+
+    The panel names both after a slug of the site's name plus the environment
+    type or branch, and different names can share a slug: "my-site" and
+    "my--site" do. It would then rewrite the other stack in place.
+    """
+    kind = f'multidev-{EnvironmentDomainService.slugify(branch)}' if env_type == 'multidev' else env_type
+    prefix = f'{EnvironmentPipelineService._slugify(site.application.name)}-{kind}'
+    if WordPressSite.query.filter_by(container_prefix=prefix).first():
+        raise ValueError(f'An environment named {prefix} already exists')
+
+
 def environment_config(site, env_type, config):
     """``config`` for a new environment of ``site`` with every value checked.
 
     Raises ``ValueError`` with a message for the caller.
     """
     config = dict(config or {})
+    branch = config.get('branch')
+    if branch and (not isinstance(branch, str) or validate_ref_name(branch)):
+        raise ValueError('Invalid branch name')
+    if config.get('name'):
+        config['name'] = _free_environment_name(config['name'])
+    else:
+        config.pop('name', None)
+    if site.application and (env_type != 'multidev' or branch):
+        _check_stack_is_free(site, env_type, branch)
     if config.get('domain'):
         config['domain'] = free_hostname(config['domain'])
     else:
         domains = site.application.domains if site.application else []
         free_hostname(EnvironmentDomainService.generate_domain(
-            domains[0].name if domains else '', env_type, config.get('branch')))
+            domains[0].name if domains else '', env_type, branch))
     limits = resource_limits(config.pop('resource_limits', None) or {})
     if limits:
         config['resource_limits'] = {_LIMITS[name][0]: value for name, value in limits.items()}

@@ -254,3 +254,58 @@ def test_a_basic_auth_name_is_one_field(client, owner, site, monkeypatch, userna
     assert client.post(url, json={'username': 'dev@acme.io'}, headers=headers_for(owner)).status_code == 200
     assert client.post(url, json={}, headers=headers_for(owner)).status_code == 200
     assert written == ['dev@acme.io', 'admin']
+
+
+@pytest.mark.parametrize('name', ['bob-shop', 'wp-bob-shop-staging', '../serverkit', '--privileged', 'a\nb', 'x' * 101])
+def test_an_environment_cannot_take_a_name_in_use(client, owner, site, stacks, hosts, name):
+    assert _create(client, site, owner, name=name).status_code == 400
+    assert not WordPressEnvService.create_environment(
+        site.id, 'development', {'name': name}, owner.id)['success']
+    assert stacks == []
+
+    _create(client, site, owner, name='Alice Shop (try 2)')
+    assert len(stacks) == 1
+
+
+def test_an_environment_cannot_overwrite_another_sites_stack(client, owner, stacks):
+    """"bobs-blog" and "bobs--blog" become the same folder and containers."""
+    from app import db
+    bob = make_user(db, 'bob')
+    blog = _site(bob, 'bobs-blog')
+    _site(bob, 'bobs-blog staging', is_production=False, environment_type='staging',
+          production_site_id=blog.id, compose_project_name='bobs-blog', container_prefix='bobs-blog-staging')
+    mine = _site(owner, 'bobs--blog')
+    nested = _site(owner, 'bobs')
+
+    refused = _create(client, mine, owner)
+    assert refused.status_code == 400
+    assert 'already exists' in refused.get_json()['error']
+    assert stacks == []
+    _create(client, nested, owner)
+    assert len(stacks) == 1
+
+
+@pytest.mark.parametrize('branch', ['--upload-pack=x', 'a b', 'a..b', ['main']])
+def test_an_environment_branch_is_only_a_branch(client, owner, site, stacks, branch):
+    assert _create(client, site, owner, type='multidev', branch=branch).status_code == 400
+    assert stacks == []
+
+
+def test_deleting_a_site_leaves_other_vhosts(app, owner, site, monkeypatch):
+    from app import db
+    from app.models.domain import Domain
+    from app.services.nginx_service import NginxService
+    WordPressService = _EXT['wordpress_service'].WordPressService
+    db.session.add(Domain(name='alice.example.com', application_id=site.application_id))
+    second = _site(owner, 'wp-bob-shop-staging')
+    third = _site(owner, 'serverkit')
+    db.session.commit()
+    monkeypatch.setattr(NginxService, 'list_sites', classmethod(lambda cls: [
+        {'name': 'alice-shop', 'domains': ['alice.example.com', '*.alice.example.com']},
+        {'name': 'wp-bob-shop-staging', 'domains': ['staging.bob.example.com']},
+        {'name': 'serverkit', 'domains': []}]))
+    deleted = []
+    monkeypatch.setattr(NginxService, 'delete_site', classmethod(lambda cls, name: deleted.append(name)))
+    for row in (site, second, third):
+        WordPressService._teardown_wp_site(row)
+    assert deleted == ['alice-shop']
