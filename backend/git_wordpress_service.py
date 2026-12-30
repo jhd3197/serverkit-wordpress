@@ -6,6 +6,7 @@ Supports deployment from specific commits and creating dev environments for any 
 """
 
 import os
+import re
 import subprocess
 import shutil
 import json
@@ -15,7 +16,16 @@ from typing import Dict, List, Optional
 from app import db
 from app.models.wordpress_site import WordPressSite, DatabaseSnapshot
 from app.services.db_sync_service import DatabaseSyncService
+from app.utils.git_security import git_argv, git_env, validate_ref_name, validate_repo_url
+from .site_files import inside
 from .wordpress_env_service import WordPressEnvService
+
+_COMMIT_RE = re.compile(r'[0-9a-fA-F]{4,64}')
+_BAD_COMMIT = {'success': False, 'error': 'Invalid commit: use its hexadecimal id'}
+
+
+def _is_commit(value):
+    return isinstance(value, str) and bool(_COMMIT_RE.fullmatch(value))
 
 
 class GitWordPressService:
@@ -53,6 +63,9 @@ class GitWordPressService:
             # Validate repository URL
             if not cls._validate_repo_url(repo_url):
                 return {'success': False, 'error': 'Invalid repository URL'}
+            bad_branch = validate_ref_name(branch)
+            if bad_branch:
+                return {'success': False, 'error': bad_branch}
 
             # Test repository access
             test_result = cls._test_repo_access(repo_url)
@@ -60,7 +73,7 @@ class GitWordPressService:
                 return test_result
 
             # Initialize git in wp-content if not exists
-            wp_content_path = os.path.join(wp_path, 'wp-content')
+            wp_content_path = inside(wp_path, 'wp-content')
             git_result = cls._init_git_tracking(wp_content_path, repo_url, branch)
             if not git_result['success']:
                 return git_result
@@ -103,7 +116,7 @@ class GitWordPressService:
         try:
             # Remove git tracking from wp-content
             if site.application and site.application.root_path:
-                wp_content_path = os.path.join(site.application.root_path, 'wp-content')
+                wp_content_path = inside(site.application.root_path, 'wp-content')
                 git_dir = os.path.join(wp_content_path, '.git')
                 if os.path.exists(git_dir):
                     shutil.rmtree(git_dir)
@@ -146,12 +159,18 @@ class GitWordPressService:
         if not site.git_repo_url:
             return {'success': False, 'error': 'No repository connected'}
 
+        if commit_sha and not _is_commit(commit_sha):
+            return dict(_BAD_COMMIT)
+        bad_branch = validate_ref_name(branch)
+        if bad_branch:
+            return {'success': False, 'error': bad_branch}
+
         if not site.application or not site.application.root_path:
             return {'success': False, 'error': 'Site application path not found'}
 
-        wp_content_path = os.path.join(site.application.root_path, 'wp-content')
-
         try:
+            wp_content_path = inside(site.application.root_path, 'wp-content')
+
             # Create pre-deploy snapshot
             if create_snapshot:
                 snapshot_result = DatabaseSyncService.create_snapshot(
@@ -264,6 +283,9 @@ class GitWordPressService:
         if not prod_site.git_repo_url:
             return {'success': False, 'error': 'No repository connected to production site'}
 
+        if not _is_commit(commit_sha):
+            return dict(_BAD_COMMIT)
+
         try:
             # Get short SHA for naming
             short_sha = commit_sha[:7]
@@ -294,7 +316,7 @@ class GitWordPressService:
 
             # Checkout the specific commit
             if env_site and env_site.application:
-                wp_content_path = os.path.join(env_site.application.root_path, 'wp-content')
+                wp_content_path = inside(env_site.application.root_path, 'wp-content')
 
                 # Initialize git in the new environment
                 init_result = cls._init_git_tracking(
@@ -347,9 +369,9 @@ class GitWordPressService:
         if not site.application or not site.application.root_path:
             return {'success': False, 'error': 'Site application path not found'}
 
-        wp_content_path = os.path.join(site.application.root_path, 'wp-content')
-
         try:
+            wp_content_path = inside(site.application.root_path, 'wp-content')
+
             # Fetch latest
             cls._run_git(wp_content_path, ['fetch', 'origin'])
 
@@ -411,10 +433,10 @@ class GitWordPressService:
         if not site.application or not site.application.root_path:
             return {'success': False, 'error': 'Site application path not found'}
 
-        wp_content_path = os.path.join(site.application.root_path, 'wp-content')
-        git_dir = os.path.join(wp_content_path, '.git')
-
         try:
+            wp_content_path = inside(site.application.root_path, 'wp-content')
+            git_dir = os.path.join(wp_content_path, '.git')
+
             if os.path.exists(git_dir):
                 # Fetch latest from remote
                 cls._run_git(wp_content_path, ['fetch', '--prune', 'origin'])
@@ -430,8 +452,8 @@ class GitWordPressService:
             else:
                 # No local clone — use ls-remote to list branches
                 result = subprocess.run(
-                    ['git', 'ls-remote', '--heads', site.git_repo_url],
-                    capture_output=True, text=True, timeout=30
+                    git_argv('ls-remote', '--heads', '--', site.git_repo_url),
+                    capture_output=True, text=True, timeout=30, env=git_env()
                 )
                 if result.returncode != 0:
                     return {'success': False, 'error': f'Failed to list branches: {result.stderr}'}
@@ -537,7 +559,10 @@ class GitWordPressService:
         }
 
         if site.git_repo_url and site.application and site.application.root_path:
-            wp_content_path = os.path.join(site.application.root_path, 'wp-content')
+            try:
+                wp_content_path = inside(site.application.root_path, 'wp-content')
+            except ValueError as e:
+                return {'success': False, 'error': str(e)}
 
             # Check if there are uncommitted changes
             status_result = cls._run_git(wp_content_path, ['status', '--porcelain'])
@@ -558,29 +583,19 @@ class GitWordPressService:
 
     @classmethod
     def _validate_repo_url(cls, url: str) -> bool:
-        """Validate a Git repository URL."""
-        if not url:
-            return False
-
-        # Accept HTTPS URLs
-        if url.startswith('https://'):
-            return True
-
-        # Accept SSH URLs
-        if url.startswith('git@') or url.startswith('ssh://'):
-            return True
-
-        return False
+        """Validate a Git repository URL: HTTPS or SSH."""
+        return validate_repo_url(url) is None and url.strip().startswith(('https://', 'git@', 'ssh://'))
 
     @classmethod
     def _test_repo_access(cls, repo_url: str) -> Dict:
         """Test if we can access the repository."""
         try:
             result = subprocess.run(
-                ['git', 'ls-remote', '--exit-code', repo_url],
+                git_argv('ls-remote', '--exit-code', '--', repo_url),
                 capture_output=True,
                 text=True,
-                timeout=30
+                timeout=30,
+                env=git_env()
             )
 
             if result.returncode == 0:
@@ -628,15 +643,28 @@ class GitWordPressService:
 
     @classmethod
     def _run_git(cls, cwd: str, args: List[str]) -> Dict:
-        """Run a Git command."""
+        """Run a Git command as the owner of the folder.
+
+        The site's own code can write the repository's config and hooks, and
+        git starts programs named in both. As root that would hand the host to
+        the site, and with the panel's environment, the panel's secrets.
+        """
         try:
-            cmd = ['git'] + args
+            env, identity = git_env(), {}
+            if os.name != 'nt' and os.geteuid() == 0:
+                owner = os.stat(cwd)
+                if owner.st_uid:
+                    env = {key: env[key] for key in ('PATH', 'LANG', 'GIT_ALLOW_PROTOCOL') if key in env}
+                    env['HOME'] = '/nonexistent'
+                    identity = {'user': owner.st_uid, 'group': owner.st_gid, 'extra_groups': []}
             result = subprocess.run(
-                cmd,
+                git_argv(*args),
                 cwd=cwd,
                 capture_output=True,
                 text=True,
-                timeout=120
+                timeout=120,
+                env=env,
+                **identity
             )
 
             return {
