@@ -1867,21 +1867,22 @@ RewriteRule ^wp-content/uploads/.*\\.php$ - [F]
         return site_data
 
     @classmethod
-    def get_sites(cls, workspace_id=None) -> Dict:
-        """Get all production WordPress sites with environment counts.
+    def get_sites(cls, user, workspace_id=None) -> Dict:
+        """The production WordPress sites ``user`` may open, with environment counts.
 
-        Workspace scoping (#33): when workspace_id is given, only sites whose
-        Application belongs to that workspace are returned (join-based, since WP
-        sites carry no workspace_id of their own — they inherit their app's). The
-        hub is global today, so with no workspace context this is unchanged.
+        A site carries no owner or workspace of its own; it inherits its
+        Application's. So this narrows by application with the same rule as the
+        panel's service list: an admin sees every site, anyone else their own
+        plus the ones shared with them, and a workspace narrows that further.
         """
         from app.models import WordPressSite, Application
+        from app.services.workspace_service import WorkspaceService
 
-        query = WordPressSite.query.filter_by(is_production=True)
-        if workspace_id is not None:
-            query = query.join(Application, WordPressSite.application_id == Application.id) \
-                         .filter(Application.workspace_id == workspace_id)
-        sites = query.all()
+        query = WordPressSite.query.filter_by(is_production=True) \
+            .join(Application, WordPressSite.application_id == Application.id)
+        sites = WorkspaceService.scope_query(
+            query, Application, user, workspace_id,
+            owner_attr='user_id', grant_resource_type='application').all()
         result = []
 
         for site in sites:
