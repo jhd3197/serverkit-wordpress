@@ -17,6 +17,7 @@ from flask import Blueprint, request, jsonify
 from flask_jwt_extended import jwt_required, get_jwt_identity
 
 from app import db, limiter
+from app.middleware.rbac import get_current_user
 from app.plugins_sdk import deploys
 from app.models.application import Application
 from app.models.wordpress_site import WordPressSite
@@ -25,6 +26,7 @@ from app.models.promotion_job import PromotionJob
 from app.models.sanitization_profile import SanitizationProfile
 from app.services.environment_pipeline_service import EnvironmentPipelineService
 from app.services.environment_docker_service import EnvironmentDockerService
+from . import guards
 from .git_wordpress_service import GitWordPressService
 
 environment_pipeline_bp = Blueprint('environment_pipeline', __name__)
@@ -147,6 +149,10 @@ def create_environment(prod_id):
     site, error = _get_production_site(prod_id, user_id)
     if error:
         return error
+
+    denied = guards.creation_error(get_current_user(), request.headers.get('X-Workspace-Id'))
+    if denied:
+        return jsonify({'error': denied}), 403
 
     env_type = data.get('type', 'development')
     if env_type not in ('development', 'staging', 'multidev'):

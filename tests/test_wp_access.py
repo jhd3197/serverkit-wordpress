@@ -80,3 +80,62 @@ def test_a_workspace_does_not_widen_the_site_list(client, tenants):
 
     headers = {**headers_for(tenants.alice), 'X-Workspace-Id': str(shared.id)}
     assert _listed(client, headers) == {'alice-agency'}
+
+
+@pytest.fixture
+def created(monkeypatch):
+    """Record every attempt to create a site or environment."""
+    calls = []
+    for name in ('create_site', 'import_site', 'clone_site', 'create_environment'):
+        monkeypatch.setattr(WordPressService, name, classmethod(
+            lambda cls, *args, _name=name, **kwargs: calls.append(_name) or {'success': True}))
+    for service, method in (
+            (_EXT['environment_pipeline'].EnvironmentPipelineService, 'create_project_environment'),
+            (_EXT['git_wordpress_service'].GitWordPressService, 'create_dev_for_commit')):
+        monkeypatch.setattr(service, method, classmethod(
+            lambda cls, *args, _name=method, **kwargs: calls.append(_name) or {'success': True}))
+    return calls
+
+
+def _create_everything(client, site, headers):
+    from io import BytesIO
+    base = f'{SITES}/{site.id}'
+    return [
+        client.post(SITES, json={'name': 'new'}, headers=headers),
+        client.post(f'{SITES}/import', headers=headers, data={
+            'name': 'new', 'oldUrl': 'https://old.example', 'sql': (BytesIO(b'--'), 'dump.sql')}),
+        client.post(f'{base}/clone', json={'name': 'copy'}, headers=headers),
+        client.post(f'{base}/environments', json={'type': 'staging'}, headers=headers),
+        client.post(f'/api/v1/wordpress/projects/{site.id}/environments',
+                    json={'type': 'staging'}, headers=headers),
+        client.post(f'{base}/git/dev-from-commit', json={'commit_sha': 'a' * 40}, headers=headers),
+    ]
+
+
+def test_a_read_only_account_creates_nothing(client, tenants, created):
+    """Not even next to a site it owns: the new one would be its own too."""
+    from app import db
+    viewer = make_user(db, 'val', role='viewer')
+    site = _site(viewer, 'val-shop')
+
+    replies = _create_everything(client, site, headers_for(viewer))
+    assert [r.status_code for r in replies] == [403] * 6
+    assert created == []
+
+
+def test_a_workspace_viewer_creates_nothing_in_it(client, tenants, created):
+    from app import db
+    from app.services.workspace_service import WorkspaceService
+    shared = make_workspace(db, 'agency', created_by=tenants.bob.id)
+    WorkspaceService.add_member(shared.id, tenants.alice.id, role='viewer')
+    headers = {**headers_for(tenants.alice), 'X-Workspace-Id': str(shared.id)}
+
+    replies = _create_everything(client, tenants.alices, headers)
+    assert [r.status_code for r in replies] == [403] * 6
+    assert created == []
+
+
+def test_a_developer_still_creates_sites(client, tenants, created):
+    replies = _create_everything(client, tenants.alices, headers_for(tenants.alice))
+    assert {r.status_code for r in replies} == {201}
+    assert len(created) == 6

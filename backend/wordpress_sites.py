@@ -18,6 +18,7 @@ import json
 from app import db
 from app.models.application import Application
 from app.models.wordpress_site import WordPressSite, DatabaseSnapshot
+from . import guards
 from .wordpress_env_service import WordPressEnvService
 from app.services.db_sync_service import DatabaseSyncService
 from .git_wordpress_service import GitWordPressService
@@ -510,6 +511,10 @@ def create_dev_from_commit(site_id):
 
     if not site:
         return jsonify({'error': 'Site not found'}), 404
+
+    denied = guards.creation_error(user, request.headers.get('X-Workspace-Id'))
+    if denied:
+        return jsonify({'error': denied}), 403
 
     commit_sha = data.get('commit_sha')
     if not commit_sha:

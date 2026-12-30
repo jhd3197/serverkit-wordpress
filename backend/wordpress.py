@@ -12,7 +12,7 @@ from app.middleware.rbac import admin_required, auth_required, get_current_user
 from app.models import User, Application, WordPressSite
 from app.services.resource_grant_service import ResourceGrantService
 from .wordpress_service import WordPressService
-from . import wp_multisite_service
+from . import guards, wp_multisite_service
 from app import db
 
 wordpress_bp = Blueprint('wordpress', __name__)
@@ -72,6 +72,14 @@ def _guard_sealed_app(site_or_app_id, write=False):
     return app, None
 
 
+def _refuse_read_only():
+    """A 403 response when the caller may not create sites, else ``None``."""
+    error = guards.creation_error(
+        get_current_user(),
+        request.headers.get('X-Workspace-Id') or request.args.get('workspace_id'))
+    return (jsonify({'error': error}), 403) if error else None
+
+
 # ==================== WORDPRESS SITES HUB ENDPOINTS ====================
 
 @wordpress_bp.route('/sites', methods=['GET'])
@@ -94,6 +102,9 @@ def list_sites():
 @jwt_required()
 def create_site():
     """Create a new WordPress site via Docker."""
+    denied = _refuse_read_only()
+    if denied:
+        return denied
     data = request.get_json() or {}
     name = data.get('name')
     admin_email = data.get('adminEmail', '')
@@ -134,6 +145,9 @@ def import_site():
     wp-content/full-site .zip (multipart)."""
     import os
     import tempfile
+    denied = _refuse_read_only()
+    if denied:
+        return denied
     name = request.form.get('name')
     admin_email = request.form.get('adminEmail', '')
     old_url = request.form.get('oldUrl', '').strip()
@@ -202,6 +216,7 @@ def get_site(site_id):
 def clone_site(site_id):
     """Clone a site into a new INDEPENDENT top-level site with fresh admin creds."""
     _, err = _guard_sealed_app(site_id, write=True)
+    err = err or _refuse_read_only()
     if err:
         return err
     data = request.get_json() or {}
@@ -308,6 +323,7 @@ def list_environments(site_id):
 def create_environment(site_id):
     """Create a staging or development environment."""
     _, err = _guard_sealed_app(site_id, write=True)
+    err = err or _refuse_read_only()
     if err:
         return err
     data = request.get_json() or {}
